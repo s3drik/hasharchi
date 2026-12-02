@@ -1,0 +1,366 @@
+{% extends "base.html" %}
+{% block title %}{{ event.title }} — Tadbir platformasi{% endblock %}
+{% block content %}
+<div style="background:#fff;border:1px solid var(--border);border-radius:14px;padding:20px;margin-bottom:18px;">
+  <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;align-items:flex-start;">
+    <div>
+      <span class="badge">{{ event.category }}</span>
+      <span class="badge {% if not event.qr_enabled %}badge-warn{% endif %}">
+        QR davomat: {{ 'Yoqilgan' if event.qr_enabled else 'O‘chirilgan (Ish boshqaruvchi belgilaydi)' }}
+      </span>
+      <h1 style="margin:8px 0 4px;color:var(--green-dark);">{{ event.title }}</h1>
+      <p class="meta" style="margin:0;">🏢 {{ event.company_name or event.organizer_name }} · 📍 {{ event.city }}, {{ event.address }} · 📅 {{ event.start_date }} – {{ event.end_date }}</p>
+      {% if founder %}
+        <p class="meta" style="margin:6px 0 0;">🔗 Taklif havolasi: <code>/join/{{ event.invite_code }}</code></p>
+      {% endif %}
+    </div>
+    <div>
+      {% if not my_enrollment and user %}
+        <form method="post" action="/events/{{ event.id }}/join" style="margin:0;">
+          <button class="btn" type="submit">Tadbirga qo‘shilish</button>
+        </form>
+      {% elif not user %}
+        <a class="btn" href="/login?next=/events/{{ event.id }}">Qo‘shilish uchun kirish</a>
+      {% elif my_enrollment %}
+        <span class="badge">Biriktirilgan bo‘lim: {{ my_enrollment.dept_name or 'Kutilmoqda' }} ({{ my_enrollment.assigned_role }})</span>
+      {% endif %}
+    </div>
+  </div>
+
+  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">
+    {% for tkey, tlabel in [('overview','Umumiy'), ('departments','Bo‘limlar va Rollar'), ('attendance','Davomat'), ('plans','Planlar'), ('tables','Jadvallar va Import/Eksport'), ('certificates','Sertifikatlar')] %}
+      <a href="/events/{{ event.id }}?tab={{ tkey }}"
+         class="btn btn-sm {% if tab != tkey %}btn-outline{% endif %}">{{ tlabel }}</a>
+    {% endfor %}
+  </div>
+</div>
+
+{% if tab == 'overview' %}
+<div class="grid-2">
+  <div class="card">
+    <h2 style="margin-top:0;">Tadbir haqida</h2>
+    <p>{{ event.description or "Tavsif kiritilmagan." }}</p>
+    <p class="meta">Bo‘limlar soni: <strong>{{ departments|length }}</strong> · Biriktirilgan volontyorlar: <strong>{{ members|length }}</strong></p>
+  </div>
+  <div class="card">
+    <h2 style="margin-top:0;">Mening holatim</h2>
+    {% if my_enrollment %}
+      <p>Bo‘lim: <strong>{{ my_enrollment.dept_name or "Hali biriktirilmagan (Tashkilotchi tayinlaydi)" }}</strong></p>
+      <p>Vazifa / Rol: <strong>{{ my_enrollment.assigned_role }}</strong></p>
+      <p>Qo‘shilish usuli: <code>{{ my_enrollment.joined_via }}</code></p>
+    {% else %}
+      <p class="meta">Tadbir bo‘limlariga biriktirilish uchun «Tadbirga qo‘shilish» tugmasini bosing yoki tashkilotchi bergan maxsus havola orqali kiring.</p>
+    {% endif %}
+  </div>
+</div>
+
+{% elif tab == 'departments' %}
+<div class="grid-2" style="align-items:start;">
+  <div class="card">
+    <h2 style="margin-top:0;">Tadbir bo‘limlari</h2>
+    <table>
+      <thead><tr><th>Bo‘lim</th><th>Joylashuv</th><th>Ish boshqaruvchi</th><th>A’zolar / Sig‘im</th></tr></thead>
+      <tbody>
+        {% for d in departments %}
+        <tr>
+          <td><strong>{{ d.name }}</strong><br><span class="meta">{{ d.description }}</span></td>
+          <td>{{ d.location or '—' }}</td>
+          <td>{{ d.lead_name or 'Tayinlanmagan' }}</td>
+          <td>{{ d.member_count }} / {{ d.capacity }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% if founder %}
+    <hr style="border:none;border-top:1px solid var(--border);margin:16px 0;">
+    <h3>Yangi bo‘lim qo‘shish</h3>
+    <form method="post" action="/events/{{ event.id }}/departments/create">
+      <div style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:8px;">
+        <input type="text" name="name" placeholder="Masalan: Oshxona" required>
+        <input type="text" name="location" placeholder="Xona / Hudud">
+        <input type="number" name="capacity" value="10" min="1">
+      </div>
+      <input type="text" name="description" placeholder="Bo‘lim vazifasi">
+      <button class="btn btn-sm" type="submit">Bo‘lim yaratish</button>
+    </form>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <h2 style="margin-top:0;">Volontyorlarni bo‘lim va rolga taqsimlash</h2>
+    {% if founder %}
+      {% for m in members %}
+      <form method="post" action="/events/{{ event.id }}/members/assign" style="padding:8px 0;border-bottom:1px solid var(--border);margin:0;">
+        <input type="hidden" name="member_user_id" value="{{ m.user_id }}">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+          <strong><a href="/volunteers/{{ m.user_id }}">{{ m.full_name }}</a></strong>
+          <span class="meta">{{ m.dept_name or 'Tayinlanmagan' }} · {{ m.assigned_role }}</span>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr auto auto;gap:6px;align-items:center;">
+          <select name="department_id" style="margin:0;">
+            {% for d in departments %}
+              <option value="{{ d.id }}" {% if m.department_id == d.id %}selected{% endif %}>{{ d.name }}</option>
+            {% endfor %}
+          </select>
+          <input type="text" name="assigned_role" value="{{ m.assigned_role }}" placeholder="Rol" style="margin:0;">
+          <label style="display:flex;align-items:center;gap:4px;margin:0;white-space:nowrap;">
+            <input type="checkbox" name="make_lead" value="1" style="width:auto;margin:0;"> Lead
+          </label>
+          <button class="btn btn-sm" type="submit">Saqlash</button>
+        </div>
+      </form>
+      {% else %}
+        <p class="meta">Hali tadbirga qo‘shilgan volontyorlar yo‘q.</p>
+      {% endfor %}
+    {% else %}
+      <table>
+        <thead><tr><th>Ism</th><th>Bo‘lim</th><th>Rol</th></tr></thead>
+        <tbody>
+          {% for m in members %}
+          <tr><td><a href="/volunteers/{{ m.user_id }}">{{ m.full_name }}</a></td><td>{{ m.dept_name or '—' }}</td><td>{{ m.assigned_role }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% endif %}
+  </div>
+</div>
+
+{% elif tab == 'attendance' %}
+<div class="grid-2" style="margin-bottom:18px;">
+  <div class="card">
+    <h2 style="margin-top:0;">QR-kod orqali davomat (Volontyor skanerlaydi)</h2>
+    {% if founder %}
+      <form method="post" action="/events/{{ event.id }}/qr/toggle" style="margin-bottom:12px;">
+        <input type="hidden" name="enabled" value="{{ '0' if event.qr_enabled else '1' }}">
+        <button class="btn btn-sm {% if event.qr_enabled %}btn-danger{% endif %}" type="submit">
+          {{ 'QR skanerlashni o‘chirish' if event.qr_enabled else 'QR skanerlashni yoqish' }}
+        </button>
+      </form>
+      {% if event.qr_enabled and event.qr_secret_token %}
+        <div style="display:flex;gap:14px;align-items:center;">
+          <img src="/events/{{ event.id }}/qr.png" width="120" height="120" alt="Tadbir QR kodi" style="border:1px solid var(--border);border-radius:8px;">
+          <div>
+            <p style="margin:0 0 6px;">Volontyorlar kelib ushbu QR kodni skanerlaydi:</p>
+            <code>{{ event.qr_secret_token }}</code>
+          </div>
+        </div>
+      {% endif %}
+    {% endif %}
+
+    {% if event.qr_enabled and my_enrollment %}
+      <form method="post" action="/events/{{ event.id }}/attendance/qr-scan" style="margin-top:12px;">
+        <input type="hidden" name="work_date" value="{{ selected_date }}">
+        <label>Tadbir punktidagi QR kodni kiriting / skanerlang</label>
+        <input type="text" name="scanned_token" placeholder="HSH-EVT-..." required>
+        <select name="action">
+          <option value="check_in">Keldim (Check-in)</option>
+          <option value="check_out">Ketdim (Check-out)</option>
+        </select>
+        <button class="btn" type="submit">Vaqtimni saqlash</button>
+      </form>
+    {% elif not event.qr_enabled %}
+      <p class="meta">Bu tadbirda QR majburiy emas — keldi-ketdi jadvalini ish boshqaruvchi yoki asoschi belgilaydi.</p>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <h2 style="margin-top:0;">Sana bo‘yicha davomat jadvali</h2>
+    <form method="get" action="/events/{{ event.id }}" style="display:flex;gap:8px;align-items:end;margin-bottom:12px;">
+      <input type="hidden" name="tab" value="attendance">
+      <div style="flex:1;"><label>Sana</label><input type="date" name="work_date" value="{{ selected_date }}" style="margin:4px 0 0;"></div>
+      <button class="btn btn-outline btn-sm" type="submit">Ko‘rish</button>
+    </form>
+    <p class="meta">Ko‘rsatilayotgan sana: <strong>{{ selected_date }}</strong></p>
+  </div>
+</div>
+
+<div class="card">
+  <table>
+    <thead><tr><th>Volontyor</th><th>Bo‘lim</th><th>Keldi</th><th>Ketdi</th><th>Soat</th><th>Usul</th><th>Belgilash (Tick)</th></tr></thead>
+    <tbody>
+      {% for m in members %}
+      <tr>
+        <td>{{ m.full_name }}</td>
+        <td>{{ m.dept_name or '—' }}</td>
+        <td>{{ m.check_in_at[11:19] if m.check_in_at else '—' }}</td>
+        <td>{{ m.check_out_at[11:19] if m.check_out_at else '—' }}</td>
+        <td><strong>{{ m.worked_hours or 0 }}</strong></td>
+        <td>{{ m.method or '—' }}</td>
+        <td>
+          {% if founder or (m.department_id in lead_dept_ids) %}
+          <form method="post" action="/events/{{ event.id }}/attendance/tick" style="display:flex;gap:6px;margin:0;">
+            <input type="hidden" name="target_user_id" value="{{ m.user_id }}">
+            <input type="hidden" name="work_date" value="{{ selected_date }}">
+            <button class="btn btn-sm" type="submit" name="action" value="check_in">✓ Keldi</button>
+            <button class="btn btn-outline btn-sm" type="submit" name="action" value="check_out">✓ Ketdi</button>
+          </form>
+          {% else %}
+            <span class="meta">—</span>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+{% elif tab == 'plans' %}
+<div class="grid-2" style="align-items:start;">
+  <div class="card">
+    <h2 style="margin-top:0;">Tadbir tayyorgarlik plani</h2>
+    {% for p in plans %}
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--border);">
+      <span style="{% if p.is_done %}text-decoration:line-through;color:var(--muted);{% endif %}">
+        {{ '✅' if p.is_done else '⬜' }} <strong>{{ p.title }}</strong> <span class="meta">({{ p.department_name }} · {{ p.due_date }})</span>
+      </span>
+      {% if manager %}
+      <form method="post" action="/events/{{ event.id }}/plans/{{ p.id }}/toggle" style="margin:0;">
+        <button class="btn btn-outline btn-sm" type="submit">Belgilash</button>
+      </form>
+      {% endif %}
+    </div>
+    {% else %}
+      <p class="meta">Hozircha reja bandlari yo‘q.</p>
+    {% endfor %}
+  </div>
+  {% if manager %}
+  <div class="card">
+    <h2 style="margin-top:0;">Reja bandi qo‘shish</h2>
+    <form method="post" action="/events/{{ event.id }}/plans/add">
+      <label>Vazifa</label><input type="text" name="title" required>
+      <label>Bo‘lim</label><input type="text" name="dept_name" value="Umumiy">
+      <label>Muddat</label><input type="date" name="due_date">
+      <button class="btn" type="submit">Qo‘shish</button>
+    </form>
+  </div>
+  {% endif %}
+</div>
+
+{% elif tab == 'tables' %}
+{% if manager %}
+<div class="grid-2" style="margin-bottom:18px;">
+  <div class="card">
+    <h2 style="margin-top:0;">Bo‘lim va davomat jadvallarini yuklab olish</h2>
+    <form method="get" action="/events/{{ event.id }}" style="display:flex;gap:8px;align-items:end;margin-bottom:12px;">
+      <input type="hidden" name="tab" value="tables">
+      <div style="flex:1;">
+        <label>Bo‘lim bo‘yicha filtrlash</label>
+        <select name="dept_id" style="margin:4px 0 0;">
+          <option value="">Barcha bo‘limlar</option>
+          {% for d in departments %}
+            <option value="{{ d.id }}" {% if dept_filter == d.id %}selected{% endif %}>{{ d.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <button class="btn btn-outline btn-sm" type="submit">Qo‘llash</button>
+    </form>
+    <table>
+      <thead><tr><th>Jadval</th><th>Yuklab olish</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>Davomat jadvali</td>
+          <td>
+            {% set dq = '?dept_id=' ~ dept_filter if dept_filter else '' %}
+            <a class="btn btn-sm" href="/events/{{ event.id }}/export/attendance/xlsx{{ dq }}">XLSX</a>
+            <a class="btn btn-outline btn-sm" href="/events/{{ event.id }}/export/attendance/csv{{ dq }}">CSV</a>
+            <a class="btn btn-outline btn-sm" href="/events/{{ event.id }}/export/attendance/json{{ dq }}">JSON</a>
+            <a class="btn btn-accent btn-sm" href="/events/{{ event.id }}/export/attendance/pdf{{ dq }}">PDF</a>
+          </td>
+        </tr>
+        <tr>
+          <td>Bo‘limlar va volontyorlar</td>
+          <td>
+            <a class="btn btn-sm" href="/events/{{ event.id }}/export/members/xlsx{{ dq }}">XLSX</a>
+            <a class="btn btn-outline btn-sm" href="/events/{{ event.id }}/export/members/csv{{ dq }}">CSV</a>
+            <a class="btn btn-accent btn-sm" href="/events/{{ event.id }}/export/members/pdf{{ dq }}">PDF</a>
+          </td>
+        </tr>
+        <tr>
+          <td>Bo‘limlar ro‘yxati</td>
+          <td>
+            <a class="btn btn-sm" href="/events/{{ event.id }}/export/departments/xlsx">XLSX</a>
+            <a class="btn btn-outline btn-sm" href="/events/{{ event.id }}/export/departments/csv">CSV</a>
+            <a class="btn btn-accent btn-sm" href="/events/{{ event.id }}/export/departments/pdf">PDF</a>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  {% if founder %}
+  <div class="card">
+    <h2 style="margin-top:0;">Excel / CSV / JSON dan import</h2>
+    <p class="meta">Bo‘limlar uchun: <code>name, location, capacity, description</code> · Planlar uchun: <code>title, due_date, department</code></p>
+    <form method="post" action="/events/{{ event.id }}/import" enctype="multipart/form-data">
+      <label>Nomi</label><input type="text" name="doc_title" placeholder="Masalan: Bo‘limlar ro‘yxati">
+      <label>Turi</label>
+      <select name="target">
+        <option value="departments">Bo‘limlar jadvali</option>
+        <option value="plans">Tayyorgarlik plani</option>
+      </select>
+      <label>Fayl (.xlsx, .csv, .json)</label>
+      <input type="file" name="file" accept=".xlsx,.csv,.json" required>
+      <button class="btn" type="submit">Import qilish</button>
+    </form>
+  </div>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0;">Bo‘lim va volontyorlar jadvali</h2>
+  <table>
+    <thead><tr><th>Volontyor</th><th>Bo‘lim</th><th>Rol</th><th>Keldi / Ketdi</th><th>Soat</th></tr></thead>
+    <tbody>
+      {% for m in members %}
+      <tr>
+        <td>{{ m.full_name }}</td>
+        <td>{{ m.dept_name or '—' }}</td>
+        <td>{{ m.assigned_role }}</td>
+        <td>{{ m.check_in_at[11:16] if m.check_in_at else '—' }} / {{ m.check_out_at[11:16] if m.check_out_at else '—' }}</td>
+        <td>{{ m.worked_hours or 0 }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+  <div class="card"><p class="meta">Jadvallar va eksport bo‘limi tadbir asoschisi va bo‘lim boshqaruvchilari uchun ochiq.</p></div>
+{% endif %}
+
+{% elif tab == 'certificates' %}
+<div class="card">
+  <h2 style="margin-top:0;">Sertifikatlar va volontyor baholari (Review)</h2>
+  {% if founder %}
+  <table>
+    <thead><tr><th>Volontyor</th><th>Bo‘lim</th><th>Sertifikat va Review yuborish</th></tr></thead>
+    <tbody>
+      {% for m in members %}
+      <tr>
+        <td><strong>{{ m.full_name }}</strong><br>
+          {% if m.cert_code %}<span class="badge">Berilgan: {{ m.cert_code }}</span>{% endif %}
+        </td>
+        <td>{{ m.dept_name or '—' }}</td>
+        <td>
+          <form method="post" action="/events/{{ event.id }}/certificates/issue" style="display:grid;grid-template-columns:1.5fr 70px 2fr auto;gap:6px;margin:0;align-items:center;">
+            <input type="hidden" name="volunteer_id" value="{{ m.user_id }}">
+            <input type="text" name="title" value="Faol ko‘ngillilik sertifikati" style="margin:0;">
+            <input type="number" name="rating" value="{{ m.rating or 5 }}" min="1" max="5" style="margin:0;">
+            <input type="text" name="review_text" value="{{ m.review_text or '' }}" placeholder="Qisqa izoh / review" style="margin:0;">
+            <button class="btn btn-sm" type="submit">Yuborish</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% elif my_cert %}
+    <p><strong>{{ my_cert.title }}</strong> — Kod: <code>{{ my_cert.cert_code }}</code> ({{ my_cert.hours_completed }} soat)</p>
+    <p>Baho: <strong>{{ my_cert.rating }} / 5 ★</strong></p>
+    {% if my_cert.review_text %}<p style="font-style:italic;">“{{ my_cert.review_text }}”</p>{% endif %}
+    <a class="btn" href="/certificates/{{ my_cert.id }}/pdf">PDF sertifikatni yuklab olish</a>
+  {% else %}
+    <p class="meta">Tadbir asoschisi sertifikat yuborganidan so‘ng shu yerda va profilingizda yuklab olishingiz mumkin.</p>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}

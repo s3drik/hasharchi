@@ -1,79 +1,73 @@
 {% extends "base.html" %}
-{% block title %}Bosh sahifa{% endblock %}
+{% block title %}Hasharchi — Xalqaro va mahalliy tadbirlar volontyorlik portali{% endblock %}
 {% block content %}
-<section class="hero">
-  <div>
-    <h1>Yaxshi ishni birga qilamiz</h1>
-    <p>Mahalla va universitet hasharlarini toping, qulay smenaga yoziling, Telegram bot orqali xabarnoma oling va QR-kod bilan ishlagan soatlaringizni qayd eting.</p>
-  </div>
-  <div class="stats-row">
-    <div class="stat-pill"><strong>{{ stats.events }}</strong><span>Faol hasharlar</span></div>
-    <div class="stat-pill"><strong>{{ stats.volunteers }}</strong><span>Ko'ngillilar</span></div>
-    <div class="stat-pill"><strong>{{ stats.hours }}</strong><span>Jami soat</span></div>
+<section style="background:linear-gradient(135deg,#0F4B36,#176B4D);color:#fff;border-radius:16px;padding:30px;margin-bottom:22px;">
+  <h1 style="margin:0 0 8px;font-size:28px;">Xalqaro va mahalliy tadbirlar uchun volontyorlar platformasi</h1>
+  <p style="margin:0 0 18px;max-width:680px;opacity:0.93;">
+    Olimpiadalar, forumlar, konferensiyalar va ijtimoiy tadbirlarda qatnashing, bo‘limlarda ishlang, davomat va sertifikatlaringizni yagona volontyor portfoliosida jamlang.
+  </p>
+  <div style="display:flex;gap:10px;flex-wrap:wrap;">
+    {% if not user %}
+      <a class="btn" style="background:#fff;color:#0F4B36;" href="/register">Volontyor sifatida qo‘shilish</a>
+      <a class="btn btn-outline" style="border-color:#fff;color:#fff;background:transparent;" href="/organizer/register">Tadbir tashkilotchisi bo‘lish</a>
+    {% endif %}
   </div>
 </section>
 
 <section class="card" style="margin-bottom:20px;">
   <form method="get" action="/" style="display:grid;grid-template-columns:2fr 1fr 1fr auto;gap:12px;align-items:end;">
     <div>
-      <label>Qidiruv (nom, manzil, tavsif)</label>
-      <input type="text" name="q" value="{{ q }}" placeholder="Masalan: Bo'rijar, kitob, ko'chat..." style="margin-bottom:0;">
+      <label>Qidiruv</label>
+      <input type="text" name="q" value="{{ q }}" placeholder="Tadbir nomi yoki tashkilot..." style="margin:4px 0 0;">
     </div>
     <div>
-      <label>Hudud</label>
-      <select name="district" style="margin-bottom:0;">
-        <option value="">Barcha hududlar</option>
-        {% for d in ['Chilonzor', 'Yunusobod', "Mirzo Ulug'bek", 'Yakkasaroy', 'Shayxontohur'] %}
-          <option value="{{ d }}" {% if district == d %}selected{% endif %}>{{ d }}</option>
-        {% endfor %}
-      </select>
+      <label>Shahar</label>
+      <input type="text" name="city" value="{{ city }}" placeholder="Toshkent, Samarqand..." style="margin:4px 0 0;">
     </div>
     <div>
-      <label>Toifa</label>
-      <select name="category" style="margin-bottom:0;">
-        <option value="">Barcha toifalar</option>
-        {% for c in ['Ekologiya', "Ta'lim", 'Ijtimoiy', 'Umumiy'] %}
-          <option value="{{ c }}" {% if category == c %}selected{% endif %}>{{ c }}</option>
-        {% endfor %}
-      </select>
+      <label>Yo‘nalish</label>
+      <input type="text" name="category" value="{{ category }}" placeholder="IT / Olimpiada, Forum..." style="margin:4px 0 0;">
     </div>
-    <button class="btn" type="submit">Filtrlash</button>
+    <button class="btn" type="submit">Izlash</button>
   </form>
 </section>
 
-<h2 style="color:var(--green-dark);">Yaqin tadbirlar va hasharlar</h2>
+<h2 style="color:var(--green-dark);margin-top:0;">Tasdiqlangan ochiq tadbirlar</h2>
 <div class="grid" style="margin-bottom:28px;">
   {% for ev in events %}
   <article class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
       <span class="badge">{{ ev.category }}</span>
-      <span class="meta">📅 {{ ev.event_date }}</span>
+      <span class="meta">{{ ev.start_date }} — {{ ev.end_date }}</span>
     </div>
-    <h3 style="margin-bottom:6px;">{{ ev.title }}</h3>
-    <p class="meta">📍 {{ ev.district }} · {{ ev.address }}</p>
-    <p class="meta">👤 Tashkilotchi: {{ ev.organizer_name }}</p>
+    <h3 style="margin:4px 0 6px;">{{ ev.title }}</h3>
+    <p class="meta" style="margin:2px 0;">🏢 {{ ev.company_name or ev.organizer_name }}</p>
+    <p class="meta" style="margin:2px 0 10px;">📍 {{ ev.city }}, {{ ev.address }}</p>
     <p style="font-size:14px;">{{ ev.description[:130] }}{% if ev.description|length > 130 %}...{% endif %}</p>
     <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;">
-      <span class="badge {% if ev.free_slots == 0 %}badge-warn{% endif %}">
-        Bo'sh joy: {{ ev.free_slots }} / {{ ev.total_capacity }}
-      </span>
-      <a class="btn btn-sm" href="/events/{{ ev.id }}">Tafsilotlar va yozilish</a>
+      <span class="meta">{{ ev.dept_count }} bo‘lim · {{ ev.member_count }} volontyor</span>
+      <a class="btn btn-sm" href="/events/{{ ev.id }}">Tadbir portaliga kirish</a>
     </div>
   </article>
   {% else %}
-  <div class="card"><p>Tanlangan filtr bo'yicha tadbirlar topilmadi.</p></div>
+  <div class="card"><p class="meta">Hozircha tasdiqlangan ochiq tadbirlar yo‘q. Tashkilotchilar tadbir qo‘shib administrator tasdig‘idan o‘tgach shu yerda ko‘rinadi.</p></div>
   {% endfor %}
 </div>
 
-<h2 style="color:var(--green-dark);">So'nggi yangiliklar</h2>
+{% if volunteers %}
+<h2 style="color:var(--green-dark);">Faol volontyorlar (Ommaviy profillar)</h2>
 <div class="grid">
-  {% for item in news_items %}
+  {% for v in volunteers %}
   <div class="card">
-    <span class="badge">{{ item.category }}</span>
-    <h3 style="margin-top:8px;">{{ item.title }}</h3>
-    <p style="font-size:14px;">{{ item.summary }}</p>
-    <a href="/news" style="font-size:13px;font-weight:600;">Barcha yangiliklar →</a>
+    <h3 style="margin:0 0 4px;">{{ v.full_name }}</h3>
+    <p class="meta" style="margin:0 0 8px;">📍 {{ v.district }} · 🌐 {{ v.languages }}</p>
+    <p style="font-size:13px;margin:0 0 10px;">{{ v.skills or "Ko'nikmalar ko'rsatilmagan" }}</p>
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <span class="badge">{{ v.cert_count }} sertifikat · {{ v.total_hours }} soat</span>
+      <a href="/volunteers/{{ v.id }}" style="font-size:13px;font-weight:600;">Portfolio →</a>
+    </div>
   </div>
   {% endfor %}
 </div>
+{% endif %}
 {% endblock %}

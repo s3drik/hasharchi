@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import io
-import json
+import secrets
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,13 +22,15 @@ from app.patterns import (
 )
 from app.security import (
     add_minutes_iso,
+    generate_invite_code,
     generate_otp_code,
     hash_password,
     normalize_phone,
-    sign_qr_payload,
+    sign_event_qr_token,
+    today_date_iso,
     utc_now_iso,
+    verify_event_qr_token,
     verify_password,
-    verify_qr_payload,
 )
 
 
@@ -52,42 +54,85 @@ class PermissionDeniedError(PermissionError):
 
 
 # =============================================================================
-# AUTH & TELEGRAM OTP
+# 1. AUTH, 2-QADAMLI RO'YXATDAN O'TISH VA TELEGRAM OTP
 # =============================================================================
 
-def register_user(
+def register_volunteer(
     conn: sqlite3.Connection,
     full_name: str,
     raw_phone: str,
     password: str,
-    role: str = "volunteer",
-    district: str = "Chilonzor",
-    skills: str = "",
 ) -> dict[str, Any]:
-    """Yangi foydalanuvchi yaratadi va Telegram/SMS tasdiqlash kodini navbatga qo'yadi."""
+    """Volontyor hisobini yaratadi va Telegram OTP kodi yuboradi (1-qadam)."""
     name = (full_name or "").strip()
     if len(name) < 2:
         raise BusinessError("Ism familiya kamida 2 ta belgidan iborat bo'lishi kerak.")
-    if role not in ("volunteer", "organizer"):
-        raise BusinessError("Rol faqat 'volunteer' yoki 'organizer' bo'lishi mumkin.")
-
     phone = normalize_phone(raw_phone)
-    existing = conn.execute("SELECT id FROM users WHERE phone = ?", (phone,)).fetchone()
-    if existing:
+    if conn.execute("SELECT id FROM users WHERE phone = ?", (phone,)).fetchone():
         raise BusinessError("Bu telefon raqami allaqachon ro'yxatdan o'tgan.")
 
     pw_hash = hash_password(password)
-    now = utc_now_iso()
     cur = conn.execute(
         """
-        INSERT INTO users (full_name, phone, password_hash, role, district, skills,
-                           is_verified, is_blocked, organizer_approved, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
+        INSERT INTO users (full_name, phone, password_hash, role, is_public_profile, is_verified, organizer_status, created_at)
+        VALUES (?, ?, ?, 'volunteer', 1, 0, 'none', ?)
         """,
-        (name, phone, pw_hash, role, district.strip() or "Chilonzor", skills.strip(), 0 if role == "organizer" else 1, now),
+        (name, phone, pw_hash, utc_now_iso()),
     )
     user_id = cur.lastrowid
     otp = issue_otp(conn, phone, user_id=user_id, purpose="verify")
+    return {"user_id": user_id, "phone": phone, "otp_code": otp}
+
+
+def register_organizer(
+    conn: sqlite3.Connection,
+    full_name: str,
+    company_name: str,
+    raw_phone: str,
+    password: str,
+    doc_filename: str,
+    doc_bytes: bytes,
+) -> dict[str, Any]:
+    """Tadbir tashkilotchisi ro'yxatdan o'tadi: korxona nomi + tasdiqlovchi hujjat + OTP."""
+    name = (full_name or "").strip()
+    company = (company_name or "").strip()
+    if len(name) < 2:
+        raise BusinessError("Mas'ul shaxs ism-familiyasi majburiy.")
+    if len(company) < 2:
+        raise BusinessError("Korxona yoki tashkilot nomi majburiy.")
+    if not doc_filename or not doc_bytes:
+        raise BusinessError("Tashkilotni tasdiqlovchi hujjat faylini yuklash majburiy.")
+    if len(doc_bytes) > 8 * 1024 * 1024:
+        raise BusinessError("Hujjat hajmi 8 MB dan oshmasligi kerak.")
+
+    phone = normalize_phone(raw_phone)
+    if conn.execute("SELECT id FROM users WHERE phone = ?", (phone,)).fetchone():
+        raise BusinessError("Bu telefon raqami allaqachon ro'yxatdan o'tgan.")
+
+    settings.upload_dir.mkdir(parents=True, exist_ok=True)
+    safe_name = f"org_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}_{Path(doc_filename).name}"
+    doc_path = settings.upload_dir / safe_name
+    doc_path.write_bytes(doc_bytes)
+
+    pw_hash = hash_password(password)
+    cur = conn.execute(
+        """
+        INSERT INTO users (
+            full_name, phone, password_hash, role, company_name,
+            verification_doc_path, verification_doc_name,
+            is_public_profile, is_verified, organizer_status, created_at
+        )
+        VALUES (?, ?, ?, 'organizer', ?, ?, ?, 0, 0, 'pending', ?)
+        """,
+        (name, phone, pw_hash, company, str(doc_path), Path(doc_filename).name, utc_now_iso()),
+    )
+    user_id = cur.lastrowid
+    otp = issue_otp(conn, phone, user_id=user_id, purpose="verify")
+    event_bus.notify(
+        "organizer_registered",
+        {"actor_id": user_id, "audit_details": f"Tashkilotchi so'rovi: {company} ({phone})"},
+        conn,
+    )
     return {"user_id": user_id, "phone": phone, "otp_code": otp}
 
 
@@ -110,8 +155,8 @@ def issue_otp(conn: sqlite3.Connection, raw_phone: str, user_id: int | None = No
             "user_id": uid,
             "phone": phone,
             "telegram_chat_id": chat_id,
-            "message": f"Hasharchi tasdiqlash kodingiz: {code} (amal qilish muddati {settings.otp_ttl_minutes} daqiqa).",
-            "audit_details": f"OTP yaratildi: {phone} ({purpose})",
+            "message": f"Hasharchi tasdiqlash kodingiz: {code} ({settings.otp_ttl_minutes} daqiqa amal qiladi).",
+            "audit_details": f"OTP yuborildi: {phone}",
         },
         conn,
     )
@@ -120,14 +165,14 @@ def issue_otp(conn: sqlite3.Connection, raw_phone: str, user_id: int | None = No
 
 
 def verify_otp(conn: sqlite3.Connection, raw_phone: str, code: str) -> dict[str, Any]:
-    """Telefon raqamini OTP kodi orqali tasdiqlaydi."""
+    """Telefon raqamini OTP kodi bilan tasdiqlaydi (2-qadam)."""
     phone = normalize_phone(raw_phone)
     row = conn.execute(
         "SELECT * FROM otp_codes WHERE phone = ? AND used = 0 ORDER BY id DESC LIMIT 1",
         (phone,),
     ).fetchone()
     if not row:
-        raise BusinessError("Faol tasdiqlash kodi topilmadi. Qaytadan kod so'rang.")
+        raise BusinessError("Faol tasdiqlash kodi topilmadi.")
     if row["expires_at"] < utc_now_iso():
         raise BusinessError("Tasdiqlash kodi muddati tugagan.")
     if row["code"] != (code or "").strip():
@@ -135,14 +180,11 @@ def verify_otp(conn: sqlite3.Connection, raw_phone: str, code: str) -> dict[str,
 
     conn.execute("UPDATE otp_codes SET used = 1 WHERE id = ?", (row["id"],))
     conn.execute("UPDATE users SET is_verified = 1 WHERE phone = ?", (phone,))
-    user = conn.execute("SELECT * FROM users WHERE phone = ?", (phone,)).fetchone()
-    if not user:
-        raise BusinessError("Foydalanuvchi topilmadi.")
-    return dict(user)
+    return dict(conn.execute("SELECT * FROM users WHERE phone = ?", (phone,)).fetchone())
 
 
 def authenticate_user(conn: sqlite3.Connection, raw_phone: str, password: str) -> dict[str, Any]:
-    """Foydalanuvchini telefon raqami va parol bilan tekshiradi (lockout himoyasi bilan)."""
+    """Telefon va parol bilan kirishni tekshiradi (5 xato -> 15 daqiqa blok)."""
     phone = normalize_phone(raw_phone)
     user = conn.execute("SELECT * FROM users WHERE phone = ?", (phone,)).fetchone()
     if not user:
@@ -152,15 +194,12 @@ def authenticate_user(conn: sqlite3.Connection, raw_phone: str, password: str) -
 
     now = utc_now_iso()
     if user["locked_until"] and user["locked_until"] > now:
-        raise BusinessError("Ko'p xato urinish sababli hisob vaqtincha bloklangan. Keyinroq urinib ko'ring.")
+        raise BusinessError("Ko'p xato urinish sababli hisob vaqtincha bloklangan.")
 
     if not verify_password(password, user["password_hash"]):
         attempts = user["failed_attempts"] + 1
         locked_until = add_minutes_iso(settings.lockout_minutes) if attempts >= settings.max_login_attempts else ""
-        conn.execute(
-            "UPDATE users SET failed_attempts = ?, locked_until = ? WHERE id = ?",
-            (attempts, locked_until, user["id"]),
-        )
+        conn.execute("UPDATE users SET failed_attempts = ?, locked_until = ? WHERE id = ?", (attempts, locked_until, user["id"]))
         if locked_until:
             raise BusinessError(
                 f"{settings.max_login_attempts} marta xato parol kiritildi. Hisob {settings.lockout_minutes} daqiqaga bloklandi."
@@ -168,14 +207,14 @@ def authenticate_user(conn: sqlite3.Connection, raw_phone: str, password: str) -
         raise BusinessError("Telefon raqami yoki parol noto'g'ri.")
 
     if not user["is_verified"]:
-        raise BusinessError("Telefon raqamingiz hali tasdiqlanmagan. Telegram bot orqali kodni tasdiqlang.")
+        raise BusinessError("Raqamingiz tasdiqlanmagan. Telegram botdan olingan kod bilan tasdiqlang.")
 
     conn.execute("UPDATE users SET failed_attempts = 0, locked_until = '' WHERE id = ?", (user["id"],))
     return dict(user)
 
 
 def link_telegram_by_phone(conn: sqlite3.Connection, raw_phone: str, chat_id: str) -> dict[str, Any] | None:
-    """Telegram botda kontakt yuborilganda chat_id ni foydalanuvchiga bog'laydi va faol OTP ni yuboradi."""
+    """Telegram botda kontakt yuborilganda chat_id ni bog'laydi va faol OTP ni qaytaradi."""
     phone = normalize_phone(raw_phone)
     user = conn.execute("SELECT * FROM users WHERE phone = ?", (phone,)).fetchone()
     if not user:
@@ -191,633 +230,635 @@ def link_telegram_by_phone(conn: sqlite3.Connection, raw_phone: str, chat_id: st
 
 
 # =============================================================================
-# TADBIRLAR, SMENALAR VA ROLLAR
+# 2. ADMINISTRATOR FUNKSIYALARI
 # =============================================================================
 
-def list_events(
-    conn: sqlite3.Connection,
-    district: str = "",
-    category: str = "",
-    query: str = "",
-    include_all: bool = False,
-) -> list[dict[str, Any]]:
-    """Tadbirlarni filtrlash va har bir tadbir bo'yicha smena/bo'sh joy ma'lumotlarini yig'ish."""
+def create_sub_admin(conn: sqlite3.Connection, actor: dict[str, Any], full_name: str, raw_phone: str, password: str) -> int:
+    """Faqat amaldagi administrator yangi admin hisobi yaratishi mumkin."""
+    if actor["role"] != "admin":
+        raise PermissionDeniedError("Faqat administrator yangi admin hisobi yarata oladi.")
+    phone = normalize_phone(raw_phone)
+    if conn.execute("SELECT id FROM users WHERE phone = ?", (phone,)).fetchone():
+        raise BusinessError("Bu raqam tizimda mavjud.")
+    cur = conn.execute(
+        """
+        INSERT INTO users (full_name, phone, password_hash, role, company_name, is_public_profile, is_verified, organizer_status, created_at)
+        VALUES (?, ?, ?, 'admin', 'Hasharchi Platform Admin', 0, 1, 'approved', ?)
+        """,
+        (full_name.strip(), phone, hash_password(password), utc_now_iso()),
+    )
+    event_bus.notify(
+        "admin_created",
+        {"actor_id": actor["id"], "audit_details": f"Yangi admin yaratildi: {full_name} ({phone})"},
+        conn,
+    )
+    return cur.lastrowid
+
+
+def admin_review_organizer(conn: sqlite3.Connection, actor: dict[str, Any], target_user_id: int, decision: str) -> None:
+    """Administrator tashkilotchi hisobi va hujjatini tasdiqlaydi yoki rad etadi."""
+    if actor["role"] != "admin":
+        raise PermissionDeniedError("Faqat administrator tashkilotchini tasdiqlashi mumkin.")
+    if decision not in ("approved", "rejected"):
+        raise BusinessError("Qaror 'approved' yoki 'rejected' bo'lishi kerak.")
+    target = conn.execute("SELECT * FROM users WHERE id = ? AND role = 'organizer'", (target_user_id,)).fetchone()
+    if not target:
+        raise BusinessError("Tashkilotchi topilmadi.")
+    conn.execute("UPDATE users SET organizer_status = ? WHERE id = ?", (decision, target_user_id))
+    msg = (
+        f"Tabriklaymiz! '{target['company_name']}' tashkilotchi hisobingiz administrator tomonidan tasdiqlandi. Endi tadbir yarata olasiz."
+        if decision == "approved"
+        else f"'{target['company_name']}' tashkilotchi so'rovingiz hujjatlar tekshiruvidan o'tmadi."
+    )
+    event_bus.notify(
+        f"organizer_{decision}",
+        {
+            "actor_id": actor["id"],
+            "user_id": target_user_id,
+            "phone": target["phone"],
+            "telegram_chat_id": target["telegram_chat_id"],
+            "message": msg,
+        },
+        conn,
+    )
+    dispatch_outbox(conn)
+
+
+def admin_review_event(conn: sqlite3.Connection, actor: dict[str, Any], event_id: int, decision: str, note: str = "") -> None:
+    """Administrator tashkilotchi yaratgan tadbirni tasdiqlaydi yoki rad etadi."""
+    if actor["role"] != "admin":
+        raise PermissionDeniedError("Faqat administrator tadbirni tasdiqlashi mumkin.")
+    if decision not in ("approved", "rejected"):
+        raise BusinessError("Qaror 'approved' yoki 'rejected' bo'lishi kerak.")
+    ev = conn.execute(
+        "SELECT e.*, u.phone, u.telegram_chat_id FROM events e JOIN users u ON u.id = e.organizer_id WHERE e.id = ?",
+        (event_id,),
+    ).fetchone()
+    if not ev:
+        raise BusinessError("Tadbir topilmadi.")
+    conn.execute("UPDATE events SET approval_status = ?, admin_note = ? WHERE id = ?", (decision, note.strip(), event_id))
+    msg = (
+        f"'{ev['title']}' tadbiringiz administrator tomonidan tasdiqlandi va portalda ochildi!"
+        if decision == "approved"
+        else f"'{ev['title']}' tadbiringiz rad etildi. Izoh: {note.strip() or 'Ko`rsatilmagan'}"
+    )
+    event_bus.notify(
+        f"event_{decision}",
+        {
+            "actor_id": actor["id"],
+            "user_id": ev["organizer_id"],
+            "phone": ev["phone"],
+            "telegram_chat_id": ev["telegram_chat_id"],
+            "message": msg,
+        },
+        conn,
+    )
+    dispatch_outbox(conn)
+
+
+# =============================================================================
+# 3. TADBIRLAR, MAXSUS HAVOLA, BO'LIMLAR VA ISH BOSHQARUVCHILAR
+# =============================================================================
+
+def list_public_events(conn: sqlite3.Connection, city: str = "", category: str = "", query: str = "") -> list[dict[str, Any]]:
+    """Faqat administrator tasdiqlagan faol tadbirlarni qaytaradi."""
     sql = """
-        SELECT e.*, u.full_name AS organizer_name
+        SELECT e.*, u.full_name AS organizer_name, u.company_name
         FROM events e
         JOIN users u ON u.id = e.organizer_id
-        WHERE 1=1
+        WHERE e.approval_status = 'approved' AND e.status = 'active'
     """
     params: list[Any] = []
-    if not include_all:
-        sql += " AND e.status = 'active'"
-    if district:
-        sql += " AND LOWER(e.district) = LOWER(?)"
-        params.append(district.strip())
+    if city:
+        sql += " AND LOWER(e.city) = LOWER(?)"
+        params.append(city.strip())
     if category:
         sql += " AND LOWER(e.category) = LOWER(?)"
         params.append(category.strip())
     if query:
-        sql += " AND (LOWER(e.title) LIKE LOWER(?) OR LOWER(e.description) LIKE LOWER(?) OR LOWER(e.address) LIKE LOWER(?))"
         like = f"%{query.strip()}%"
+        sql += " AND (LOWER(e.title) LIKE LOWER(?) OR LOWER(e.description) LIKE LOWER(?) OR LOWER(u.company_name) LIKE LOWER(?))"
         params.extend([like, like, like])
-    sql += " ORDER BY e.event_date ASC, e.id DESC"
-
-    events = [dict(r) for r in conn.execute(sql, params).fetchall()]
-    for ev in events:
-        stats = conn.execute(
-            """
-            SELECT
-                COALESCE(SUM(r.capacity), 0) AS total_capacity,
-                (SELECT COUNT(*) FROM applications a
-                 WHERE a.event_id = ? AND a.status IN ('approved', 'pending')) AS taken_slots,
-                (SELECT COUNT(*) FROM applications a
-                 WHERE a.event_id = ? AND a.status = 'waitlist') AS waitlist_count
-            FROM roles r
-            JOIN shifts s ON s.id = r.shift_id
-            WHERE s.event_id = ?
-            """,
-            (ev["id"], ev["id"], ev["id"]),
-        ).fetchone()
-        ev["total_capacity"] = stats["total_capacity"]
-        ev["taken_slots"] = stats["taken_slots"]
-        ev["free_slots"] = max(0, stats["total_capacity"] - stats["taken_slots"])
-        ev["waitlist_count"] = stats["waitlist_count"]
-    return events
-
-
-def get_event_detail(conn: sqlite3.Connection, event_id: int) -> dict[str, Any] | None:
-    """Tadbirning to'liq tafsilotini, smenalari va rollari bilan qaytaradi."""
-    ev_row = conn.execute(
-        "SELECT e.*, u.full_name AS organizer_name, u.phone AS organizer_phone FROM events e JOIN users u ON u.id = e.organizer_id WHERE e.id = ?",
-        (event_id,),
-    ).fetchone()
-    if not ev_row:
-        return None
-    ev = dict(ev_row)
-    shifts = [dict(s) for s in conn.execute("SELECT * FROM shifts WHERE event_id = ? ORDER BY start_time ASC", (event_id,)).fetchall()]
-    for sh in shifts:
-        roles = [dict(r) for r in conn.execute("SELECT * FROM roles WHERE shift_id = ? ORDER BY id ASC", (sh["id"],)).fetchall()]
-        for rl in roles:
-            taken = conn.execute(
-                "SELECT COUNT(*) FROM applications WHERE role_id = ? AND status IN ('approved', 'pending')",
-                (rl["id"],),
-            ).fetchone()[0]
-            wait = conn.execute(
-                "SELECT COUNT(*) FROM applications WHERE role_id = ? AND status = 'waitlist'",
-                (rl["id"],),
-            ).fetchone()[0]
-            rl["taken"] = taken
-            rl["free"] = max(0, rl["capacity"] - taken)
-            rl["waitlist"] = wait
-        sh["roles"] = roles
-    ev["shifts"] = shifts
-    return ev
+    sql += " ORDER BY e.start_date ASC, e.id DESC"
+    rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+    for ev in rows:
+        ev["member_count"] = conn.execute("SELECT COUNT(*) FROM enrollments WHERE event_id = ?", (ev["id"],)).fetchone()[0]
+        ev["dept_count"] = conn.execute("SELECT COUNT(*) FROM departments WHERE event_id = ?", (ev["id"],)).fetchone()[0]
+    return rows
 
 
 def create_event(
     conn: sqlite3.Connection,
-    organizer_id: int,
+    actor: dict[str, Any],
     title: str,
     category: str,
-    district: str,
+    city: str,
     address: str,
-    event_date: str,
+    start_date: str,
+    end_date: str,
     description: str,
-    required_gear: str = "",
-    shift_title: str = "Asosiy smena",
-    start_time: str = "09:00",
-    end_time: str = "13:00",
-    role_name: str = "Umumiy ko'ngilli",
-    capacity: int = 15,
-) -> int:
-    """Yangi tadbir, smena va rol yaratadi."""
-    if not title.strip() or not district.strip() or not address.strip() or not event_date.strip():
-        raise BusinessError("Tadbir nomi, hudud, manzil va sana majburiy.")
-    if start_time >= end_time:
-        raise BusinessError("Smena tugash vaqti boshlanish vaqtidan keyin bo'lishi kerak.")
-    if capacity < 1:
-        raise BusinessError("Rol sig'imi kamida 1 bo'lishi kerak.")
+    qr_enabled: bool = False,
+) -> dict[str, Any]:
+    """Tasdiqlangan tashkilotchi yoki admin yangi tadbir yaratadi (tadbir admin tasdig'iga tushadi)."""
+    if actor["role"] not in ("organizer", "admin"):
+        raise PermissionDeniedError("Faqat tashkilotchi yoki administrator tadbir yarata oladi.")
+    if actor["role"] == "organizer" and actor.get("organizer_status") != "approved":
+        raise PermissionDeniedError("Tadbir yaratishdan avval tashkilotchi hisobingiz administrator tomonidan tasdiqlanishi kerak.")
+    if not title.strip() or not address.strip() or not start_date.strip():
+        raise BusinessError("Tadbir nomi, manzil va boshlanish sanasi majburiy.")
 
-    now = utc_now_iso()
+    end_dt = end_date.strip() or start_date.strip()
+    if end_dt < start_date.strip():
+        raise BusinessError("Tugash sanasi boshlanish sanasidan oldin bo'lishi mumkin emas.")
+
+    invite_code = generate_invite_code()
+    approval = "approved" if actor["role"] == "admin" else "pending"
     cur = conn.execute(
         """
-        INSERT INTO events (title, category, district, address, event_date, description, required_gear, organizer_id, status, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
+        INSERT INTO events (
+            title, category, city, address, start_date, end_date, description,
+            organizer_id, approval_status, invite_code, qr_enabled, status, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
         """,
-        (title.strip(), category.strip() or "Umumiy", district.strip(), address.strip(), event_date.strip(),
-         description.strip(), required_gear.strip(), organizer_id, now),
+        (
+            title.strip(), category.strip() or "Xalqaro tadbir", city.strip() or "Toshkent",
+            address.strip(), start_date.strip(), end_dt, description.strip(),
+            actor["id"], approval, invite_code, 1 if qr_enabled else 0, utc_now_iso(),
+        ),
     )
     event_id = cur.lastrowid
-    scur = conn.execute(
-        "INSERT INTO shifts (event_id, title, start_time, end_time) VALUES (?, ?, ?, ?)",
-        (event_id, shift_title.strip() or "Asosiy smena", start_time, end_time),
-    )
+    if qr_enabled:
+        qr_tok = sign_event_qr_token(event_id)
+        conn.execute("UPDATE events SET qr_secret_token = ? WHERE id = ?", (qr_tok, event_id))
+
+    # Boshlang'ich asosiy bo'lim (Registration)
     conn.execute(
-        "INSERT INTO roles (shift_id, name, capacity) VALUES (?, ?, ?)",
-        (scur.lastrowid, role_name.strip() or "Ko'ngilli", capacity),
+        "INSERT INTO departments (event_id, name, location, capacity, description) VALUES (?, 'Registration', 'Asosiy kirish', 15, 'Ishtirokchilarni kutib olish va ro''yxatga olish')",
+        (event_id,),
     )
     event_bus.notify(
         "event_created",
-        {"actor_id": organizer_id, "audit_details": f"Tadbir #{event_id}: {title}"},
+        {"actor_id": actor["id"], "audit_details": f"Tadbir #{event_id} ({approval}): {title}"},
         conn,
     )
-    return event_id
+    return {"id": event_id, "invite_code": invite_code, "approval_status": approval}
 
 
-def cancel_event(conn: sqlite3.Connection, event_id: int, actor: dict[str, Any]) -> None:
-    """Tadbirni bekor qiladi (faqat o'z tashkilotchisi yoki admin) va barcha qatnashchilarni xabardor qiladi."""
+def is_event_manager(conn: sqlite3.Connection, event_id: int, user: dict[str, Any] | None) -> bool:
+    """Foydalanuvchi tadbir asoschisi, admin yoki biror bo'lim boshqaruvchisi ekanini tekshiradi."""
+    if not user:
+        return False
+    if user["role"] == "admin":
+        return True
+    ev = conn.execute("SELECT organizer_id FROM events WHERE id = ?", (event_id,)).fetchone()
+    if ev and ev["organizer_id"] == user["id"]:
+        return True
+    lead = conn.execute("SELECT 1 FROM departments WHERE event_id = ? AND lead_user_id = ?", (event_id, user["id"])).fetchone()
+    return bool(lead)
+
+
+def is_event_founder_or_admin(conn: sqlite3.Connection, event_id: int, user: dict[str, Any] | None) -> bool:
+    if not user:
+        return False
+    if user["role"] == "admin":
+        return True
+    ev = conn.execute("SELECT organizer_id FROM events WHERE id = ?", (event_id,)).fetchone()
+    return bool(ev and ev["organizer_id"] == user["id"])
+
+
+def toggle_event_qr(conn: sqlite3.Connection, event_id: int, actor: dict[str, Any], enabled: bool) -> str:
+    """Tadbir asoschisi davomat uchun QR-kod rejimini yoqadi yoki o'chiradi."""
+    if not is_event_founder_or_admin(conn, event_id, actor):
+        raise PermissionDeniedError("Faqat tadbir asoschisi QR rejimini o'zgartira oladi.")
+    token = sign_event_qr_token(event_id) if enabled else ""
+    conn.execute("UPDATE events SET qr_enabled = ?, qr_secret_token = ? WHERE id = ?", (1 if enabled else 0, token, event_id))
+    return token
+
+
+def join_event(conn: sqlite3.Connection, event_id: int, user_id: int, via: str = "portal") -> dict[str, Any]:
+    """Volontyorni tadbirga (saytdan yoki maxsus taklif havolasi orqali) biriktiradi."""
     ev = conn.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
     if not ev:
         raise BusinessError("Tadbir topilmadi.")
-    if actor["role"] != "admin" and ev["organizer_id"] != actor["id"]:
-        raise PermissionDeniedError("Siz faqat o'zingiz yaratgan tadbirni bekor qila olasiz.")
-
-    conn.execute("UPDATE events SET status = 'cancelled' WHERE id = ?", (event_id,))
-    affected = conn.execute(
-        """
-        SELECT a.user_id, u.phone, u.telegram_chat_id
-        FROM applications a JOIN users u ON u.id = a.user_id
-        WHERE a.event_id = ? AND a.status IN ('pending', 'approved', 'waitlist')
-        """,
-        (event_id,),
-    ).fetchall()
-    conn.execute(
-        "UPDATE applications SET status = 'cancelled' WHERE event_id = ? AND status IN ('pending', 'approved', 'waitlist')",
-        (event_id,),
-    )
-    for row in affected:
-        event_bus.notify(
-            "event_cancelled",
-            {
-                "actor_id": actor["id"],
-                "user_id": row["user_id"],
-                "phone": row["phone"],
-                "telegram_chat_id": row["telegram_chat_id"],
-                "message": f"Diqqat! '{ev['title']}' ({ev['event_date']}) tadbiri tashkilotchi tomonidan bekor qilindi.",
-            },
-            conn,
-        )
-    dispatch_outbox(conn)
-
-
-# =============================================================================
-# ARIZALAR, VAQT TO'QNASHUVI, KUTISH RO'YXATI VA QR DAVOMAT
-# =============================================================================
-
-def _times_overlap(s1: str, e1: str, s2: str, e2: str) -> bool:
-    return s1 < e2 and s2 < e1
-
-
-def apply_for_role(conn: sqlite3.Connection, user_id: int, role_id: int) -> dict[str, Any]:
-    """Ko'ngillini rolga yozadi: takroriy ariza, vaqt to'qnashuvi va sig'imni tekshiradi."""
+    if ev["approval_status"] != "approved" or ev["status"] != "active":
+        raise BusinessError("Bu tadbir hozircha faol yoki tasdiqlangan emas.")
     user = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
     if not user or user["is_blocked"]:
-        raise PermissionDeniedError("Faol foydalanuvchi topilmadi yoki hisob bloklangan.")
+        raise PermissionDeniedError("Faol foydalanuvchi topilmadi.")
 
-    role = conn.execute(
-        """
-        SELECT r.id AS role_id, r.name AS role_name, r.capacity,
-               s.id AS shift_id, s.title AS shift_title, s.start_time, s.end_time,
-               e.id AS event_id, e.title AS event_title, e.event_date, e.status AS event_status
-        FROM roles r
-        JOIN shifts s ON s.id = r.shift_id
-        JOIN events e ON e.id = s.event_id
-        WHERE r.id = ?
-        """,
-        (role_id,),
-    ).fetchone()
-    if not role:
-        raise BusinessError("Tanlangan rol topilmadi.")
-    if role["event_status"] != "active":
-        raise BusinessError("Bu tadbir faol emas.")
-
-    dup = conn.execute(
-        """
-        SELECT id FROM applications
-        WHERE user_id = ? AND shift_id = ? AND status IN ('pending', 'approved', 'waitlist')
-        """,
-        (user_id, role["shift_id"]),
-    ).fetchone()
-    if dup:
-        raise BusinessError("Siz ushbu smenaga allaqachon ariza topshirgansiz.")
-
-    existing_same_day = conn.execute(
-        """
-        SELECT e.title, s.start_time, s.end_time
-        FROM applications a
-        JOIN shifts s ON s.id = a.shift_id
-        JOIN events e ON e.id = a.event_id
-        WHERE a.user_id = ? AND e.event_date = ? AND a.status IN ('pending', 'approved')
-        """,
-        (user_id, role["event_date"]),
-    ).fetchall()
-    for ex in existing_same_day:
-        if _times_overlap(role["start_time"], role["end_time"], ex["start_time"], ex["end_time"]):
-            raise BusinessError(
-                f"Vaqt to'qnashuvi: siz '{ex['title']}' tadbirining {ex['start_time']}–{ex['end_time']} smenasiga yozilgansiz."
-            )
-
-    taken = conn.execute(
-        "SELECT COUNT(*) FROM applications WHERE role_id = ? AND status IN ('approved', 'pending')",
-        (role_id,),
-    ).fetchone()[0]
-    status = "waitlist" if taken >= role["capacity"] else "pending"
+    existing = conn.execute("SELECT * FROM enrollments WHERE event_id = ? AND user_id = ?", (event_id, user_id)).fetchone()
+    if existing:
+        return dict(existing)
 
     cur = conn.execute(
-        """
-        INSERT INTO applications (user_id, event_id, shift_id, role_id, status, created_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-        """,
-        (user_id, role["event_id"], role["shift_id"], role_id, status, utc_now_iso()),
-    )
-    app_id = cur.lastrowid
-
-    msg = (
-        f"Siz '{role['event_title']}' tadbiridagi '{role['role_name']}' roli uchun kutish ro'yxatiga qo'shildingiz."
-        if status == "waitlist"
-        else f"Arizangiz qabul qilindi: '{role['event_title']}' — {role['role_name']} ({role['event_date']} {role['start_time']})."
+        "INSERT INTO enrollments (event_id, user_id, assigned_role, status, joined_via, created_at) VALUES (?, ?, 'Volontyor', 'joined', ?, ?)",
+        (event_id, user_id, via, utc_now_iso()),
     )
     event_bus.notify(
-        "application_created",
+        "event_joined",
         {
             "user_id": user_id,
             "phone": user["phone"],
             "telegram_chat_id": user["telegram_chat_id"],
-            "message": msg,
-            "audit_details": f"Ariza #{app_id} holati={status}",
+            "message": f"Siz '{ev['title']}' tadbiriga ({ev['start_date']}) qo'shildingiz! Bo'lim va rol tayinlanishini portalda kuzating.",
         },
         conn,
     )
     dispatch_outbox(conn)
-    return {"id": app_id, "status": status}
+    return dict(conn.execute("SELECT * FROM enrollments WHERE id = ?", (cur.lastrowid,)).fetchone())
 
 
-def _promote_waitlist_if_available(conn: sqlite3.Connection, role_id: int) -> int | None:
-    """Rolda joy bo'shaganda kutish ro'yxatidagi birinchi ko'ngillini navbatga ko'taradi."""
-    role = conn.execute(
-        """
-        SELECT r.capacity, r.name AS role_name, e.title AS event_title
-        FROM roles r JOIN shifts s ON s.id = r.shift_id JOIN events e ON e.id = s.event_id
-        WHERE r.id = ?
-        """,
-        (role_id,),
-    ).fetchone()
-    if not role:
-        return None
-    taken = conn.execute(
-        "SELECT COUNT(*) FROM applications WHERE role_id = ? AND status IN ('approved', 'pending')",
-        (role_id,),
-    ).fetchone()[0]
-    if taken >= role["capacity"]:
-        return None
-
-    candidate = conn.execute(
-        """
-        SELECT a.id, a.user_id, u.phone, u.telegram_chat_id
-        FROM applications a JOIN users u ON u.id = a.user_id
-        WHERE a.role_id = ? AND a.status = 'waitlist'
-        ORDER BY a.id ASC LIMIT 1
-        """,
-        (role_id,),
-    ).fetchone()
-    if not candidate:
-        return None
-
-    conn.execute("UPDATE applications SET status = 'pending' WHERE id = ?", (candidate["id"],))
-    event_bus.notify(
-        "waitlist_promoted",
-        {
-            "user_id": candidate["user_id"],
-            "phone": candidate["phone"],
-            "telegram_chat_id": candidate["telegram_chat_id"],
-            "message": f"Xushxabar! '{role['event_title']}' tadbiridagi '{role['role_name']}' rolida joy bo'shadi va arizangiz ko'rib chiqishga ko'tarildi.",
-        },
-        conn,
-    )
-    return candidate["id"]
+def join_by_invite_code(conn: sqlite3.Connection, invite_code: str, user_id: int) -> dict[str, Any]:
+    """Maxsus taklif havolasi (/join/{invite_code}) orqali volontyorni tadbirga biriktiradi."""
+    ev = conn.execute("SELECT * FROM events WHERE invite_code = ?", (invite_code.strip(),)).fetchone()
+    if not ev:
+        raise BusinessError("Taklif havolasi noto'g'ri yoki eskirgan.")
+    enrollment = join_event(conn, ev["id"], user_id, via="invite_link")
+    return {"event": dict(ev), "enrollment": enrollment}
 
 
-def review_application(
+def create_department(
     conn: sqlite3.Connection,
-    app_id: int,
-    decision: str,
+    event_id: int,
     actor: dict[str, Any],
-    reason: str = "",
-) -> dict[str, Any]:
-    """Tashkilotchi arizani tasdiqlaydi (QR token beradi) yoki sabab bilan rad etadi."""
-    if decision not in ("approved", "rejected"):
-        raise BusinessError("Qaror faqat 'approved' yoki 'rejected' bo'lishi kerak.")
-    app_row = conn.execute(
-        """
-        SELECT a.*, e.organizer_id, e.title AS event_title, e.event_date, s.start_time,
-               u.phone, u.telegram_chat_id
-        FROM applications a
-        JOIN events e ON e.id = a.event_id
-        JOIN shifts s ON s.id = a.shift_id
-        JOIN users u ON u.id = a.user_id
-        WHERE a.id = ?
-        """,
-        (app_id,),
-    ).fetchone()
-    if not app_row:
-        raise BusinessError("Ariza topilmadi.")
-    if actor["role"] != "admin" and app_row["organizer_id"] != actor["id"]:
-        raise PermissionDeniedError("Siz faqat o'z tadbiringiz arizalarini boshqara olasiz.")
+    name: str,
+    location: str = "",
+    capacity: int = 10,
+    description: str = "",
+) -> int:
+    """Tadbir ichida bo'lim (masalan: Registration, Oshxona, Logistika) yaratadi."""
+    if not is_event_founder_or_admin(conn, event_id, actor):
+        raise PermissionDeniedError("Faqat tadbir asoschisi bo'lim yarata oladi.")
+    if not name.strip():
+        raise BusinessError("Bo'lim nomi kiritilishi shart.")
+    cur = conn.execute(
+        "INSERT INTO departments (event_id, name, location, capacity, description) VALUES (?, ?, ?, ?, ?)",
+        (event_id, name.strip(), location.strip(), max(1, capacity), description.strip()),
+    )
+    return cur.lastrowid
 
-    if decision == "rejected":
-        if not reason.strip():
-            raise BusinessError("Rad etish uchun sabab ko'rsatilishi shart.")
-        conn.execute(
-            "UPDATE applications SET status = 'rejected', rejection_reason = ? WHERE id = ?",
-            (reason.strip(), app_id),
-        )
-        _promote_waitlist_if_available(conn, app_row["role_id"])
-        msg = f"'{app_row['event_title']}' tadbiriga arizangiz rad etildi. Sabab: {reason.strip()}"
-        qr_token = ""
-    else:
-        qr_token = sign_qr_payload(app_id, app_row["user_id"], app_row["event_id"])
-        conn.execute(
-            "UPDATE applications SET status = 'approved', rejection_reason = '', qr_token = ? WHERE id = ?",
-            (qr_token, app_id),
-        )
-        msg = (
-            f"Tabriklaymiz! '{app_row['event_title']}' ({app_row['event_date']} {app_row['start_time']}) "
-            f"tadbiriga arizangiz tasdiqlandi. QR chipta kodingiz: {qr_token}"
-        )
 
+def assign_member_to_department(
+    conn: sqlite3.Connection,
+    event_id: int,
+    actor: dict[str, Any],
+    member_user_id: int,
+    department_id: int,
+    assigned_role: str = "Volontyor",
+    make_lead: bool = False,
+) -> None:
+    """Tadbir asoschisi volontyorni bo'limga, rolga biriktiradi va xohlasa bo'lim boshqaruvchisi etib tayinlaydi."""
+    if not is_event_founder_or_admin(conn, event_id, actor):
+        raise PermissionDeniedError("Faqat tadbir asoschisi rollar va bo'limlarni taqsimlay oladi.")
+    dept = conn.execute("SELECT * FROM departments WHERE id = ? AND event_id = ?", (department_id, event_id)).fetchone()
+    if not dept:
+        raise BusinessError("Bo'lim topilmadi.")
+    enr = conn.execute("SELECT * FROM enrollments WHERE event_id = ? AND user_id = ?", (event_id, member_user_id)).fetchone()
+    if not enr:
+        raise BusinessError("Bu foydalanuvchi hali tadbirga biriktirilmagan.")
+
+    role_label = assigned_role.strip() or ("Bo'lim boshqaruvchisi" if make_lead else "Volontyor")
+    conn.execute(
+        "UPDATE enrollments SET department_id = ?, assigned_role = ? WHERE id = ?",
+        (department_id, role_label, enr["id"]),
+    )
+    if make_lead:
+        conn.execute("UPDATE departments SET lead_user_id = ? WHERE id = ?", (member_user_id, department_id))
+
+    user = conn.execute("SELECT phone, telegram_chat_id FROM users WHERE id = ?", (member_user_id,)).fetchone()
+    ev = conn.execute("SELECT title FROM events WHERE id = ?", (event_id,)).fetchone()
     event_bus.notify(
-        f"application_{decision}",
+        "department_assigned",
         {
             "actor_id": actor["id"],
-            "user_id": app_row["user_id"],
-            "phone": app_row["phone"],
-            "telegram_chat_id": app_row["telegram_chat_id"],
-            "message": msg,
+            "user_id": member_user_id,
+            "phone": user["phone"],
+            "telegram_chat_id": user["telegram_chat_id"],
+            "message": f"'{ev['title']}' tadbirida siz '{dept['name']}' bo'limiga '{role_label}' sifatida tayinlandingiz.",
         },
         conn,
     )
     dispatch_outbox(conn)
-    return {"id": app_id, "status": decision, "qr_token": qr_token}
 
 
-def cancel_application(conn: sqlite3.Connection, app_id: int, actor: dict[str, Any]) -> None:
-    """Ko'ngilli o'z arizasini bekor qiladi (IDOR himoyasi + kutish ro'yxatini ko'tarish)."""
-    app_row = conn.execute("SELECT * FROM applications WHERE id = ?", (app_id,)).fetchone()
-    if not app_row:
-        raise BusinessError("Ariza topilmadi.")
-    if actor["role"] != "admin" and app_row["user_id"] != actor["id"]:
-        raise PermissionDeniedError("Siz boshqa foydalanuvchining arizasini bekor qila olmaysiz.")
-    if app_row["status"] == "cancelled":
-        return
-    conn.execute("UPDATE applications SET status = 'cancelled' WHERE id = ?", (app_id,))
-    _promote_waitlist_if_available(conn, app_row["role_id"])
-    dispatch_outbox(conn)
-
+# =============================================================================
+# 4. DAVOMAT: VOLONTYOR QR SKANERI (IXTIYORIY) VA ISH BOSHQARUVCHI TICK
+# =============================================================================
 
 def generate_qr_png_bytes(qr_token: str) -> bytes:
-    """QR-kod tokenidan PNG rasm baytlarini yaratadi."""
     img = qrcode.make(qr_token)
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue()
 
 
-def scan_qr_attendance(
+def _upsert_attendance(
     conn: sqlite3.Connection,
-    qr_code: str,
+    event_id: int,
+    target_user_id: int,
     action: str,
-    actor: dict[str, Any],
-    timestamp_iso: str | None = None,
+    method: str,
+    marked_by: int,
+    work_date: str | None = None,
+    ts_iso: str | None = None,
 ) -> dict[str, Any]:
-    """QR-kod orqali kelish (check_in) yoki ketish (check_out) vaqtini belgilaydi."""
     if action not in ("check_in", "check_out"):
         raise BusinessError("Amal 'check_in' yoki 'check_out' bo'lishi kerak.")
-    parsed = verify_qr_payload(qr_code)
-    if not parsed:
-        raise BusinessError("QR-kod imzosi noto'g'ri yoki qalbaki.")
-    app_id, user_id, event_id = parsed
+    enr = conn.execute("SELECT * FROM enrollments WHERE event_id = ? AND user_id = ?", (event_id, target_user_id)).fetchone()
+    if not enr:
+        raise BusinessError("Volontyor bu tadbirga biriktirilmagan.")
 
-    app_row = conn.execute(
-        """
-        SELECT a.*, e.organizer_id, e.title AS event_title, u.full_name, u.phone, u.telegram_chat_id
-        FROM applications a
-        JOIN events e ON e.id = a.event_id
-        JOIN users u ON u.id = a.user_id
-        WHERE a.id = ? AND a.user_id = ? AND a.event_id = ?
-        """,
-        (app_id, user_id, event_id),
+    wdate = work_date or today_date_iso()
+    ts = ts_iso or utc_now_iso()
+    rec = conn.execute(
+        "SELECT * FROM attendance_records WHERE event_id = ? AND user_id = ? AND work_date = ?",
+        (event_id, target_user_id, wdate),
     ).fetchone()
-    if not app_row:
-        raise BusinessError("QR-kodga mos ariza topilmadi.")
-    if actor["role"] != "admin" and app_row["organizer_id"] != actor["id"]:
-        raise PermissionDeniedError("Faqat tadbir tashkilotchisi yoki admin davomat belgilashi mumkin.")
-    if app_row["status"] != "approved":
-        raise BusinessError("Faqat tasdiqlangan arizalar uchun davomat belgilanadi.")
 
-    ts = timestamp_iso or utc_now_iso()
     if action == "check_in":
-        conn.execute("UPDATE applications SET check_in_at = ? WHERE id = ?", (ts, app_id))
-        event_bus.notify(
-            "qr_check_in",
-            {
-                "actor_id": actor["id"],
-                "user_id": user_id,
-                "phone": app_row["phone"],
-                "telegram_chat_id": app_row["telegram_chat_id"],
-                "message": f"Davomat: '{app_row['event_title']}' tadbiriga kelganingiz tasdiqlandi ({ts}).",
-            },
-            conn,
-        )
-        dispatch_outbox(conn)
-        return {"application_id": app_id, "volunteer": app_row["full_name"], "check_in_at": ts, "worked_hours": app_row["worked_hours"]}
+        if rec:
+            conn.execute(
+                "UPDATE attendance_records SET check_in_at = ?, method = ?, marked_by = ?, department_id = ? WHERE id = ?",
+                (ts, method, marked_by, enr["department_id"], rec["id"]),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO attendance_records (event_id, user_id, department_id, work_date, check_in_at, method, marked_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (event_id, target_user_id, enr["department_id"], wdate, ts, method, marked_by),
+            )
+        return {"user_id": target_user_id, "work_date": wdate, "check_in_at": ts, "worked_hours": 0.0, "method": method}
 
-    if not app_row["check_in_at"]:
-        raise BusinessError("Avval ko'ngillining kelishi (Check-in) belgilanishi kerak.")
-
-    t_in = datetime.fromisoformat(app_row["check_in_at"])
+    if not rec or not rec["check_in_at"]:
+        raise BusinessError("Avval kelish vaqti (Check-in) belgilanishi kerak.")
+    t_in = datetime.fromisoformat(rec["check_in_at"])
     t_out = datetime.fromisoformat(ts)
     if t_out < t_in:
         raise BusinessError("Ketish vaqti kelish vaqtidan oldin bo'lishi mumkin emas.")
     hours = round((t_out - t_in).total_seconds() / 3600.0, 2)
-    conn.execute("UPDATE applications SET check_out_at = ?, worked_hours = ? WHERE id = ?", (ts, hours, app_id))
-    event_bus.notify(
-        "qr_check_out",
-        {
-            "actor_id": actor["id"],
-            "user_id": user_id,
-            "phone": app_row["phone"],
-            "telegram_chat_id": app_row["telegram_chat_id"],
-            "message": f"Rahmat! '{app_row['event_title']}' tadbiridagi ishtirokingiz yakunlandi: {hours} soat hisoblandi.",
-        },
-        conn,
+    conn.execute(
+        "UPDATE attendance_records SET check_out_at = ?, worked_hours = ?, method = ?, marked_by = ? WHERE id = ?",
+        (ts, hours, method, marked_by, rec["id"]),
     )
-    dispatch_outbox(conn)
-    return {"application_id": app_id, "volunteer": app_row["full_name"], "check_out_at": ts, "worked_hours": hours}
+    return {"user_id": target_user_id, "work_date": wdate, "check_out_at": ts, "worked_hours": hours, "method": method}
 
 
-# =============================================================================
-# YANGILIKLAR, PLANLAR, HUJJATLAR VA IMPORT/EXPORT
-# =============================================================================
-
-def list_news(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    rows = conn.execute(
-        """
-        SELECT n.*, u.full_name AS author_name, e.title AS event_title
-        FROM news n
-        JOIN users u ON u.id = n.author_id
-        LEFT JOIN events e ON e.id = n.event_id
-        ORDER BY n.id DESC
-        """
-    ).fetchall()
-    return [dict(r) for r in rows]
-
-
-def create_news(
+def volunteer_qr_checkin(
     conn: sqlite3.Connection,
-    author_id: int,
-    title: str,
-    summary: str,
-    body: str,
-    category: str = "Yangilik",
-    event_id: int | None = None,
-) -> int:
-    if not title.strip() or not summary.strip():
-        raise BusinessError("Yangilik sarlavhasi va qisqa mazmuni majburiy.")
-    cur = conn.execute(
-        "INSERT INTO news (title, summary, body, category, event_id, author_id, published_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (title.strip(), summary.strip(), body.strip() or summary.strip(), category.strip() or "Yangilik", event_id, author_id, utc_now_iso()),
-    )
-    news_id = cur.lastrowid
-    volunteers = conn.execute("SELECT id, phone, telegram_chat_id FROM users WHERE role = 'volunteer' AND is_blocked = 0").fetchall()
-    for v in volunteers:
-        event_bus.notify(
-            "news_published",
-            {
-                "actor_id": author_id,
-                "user_id": v["id"],
-                "phone": v["phone"],
-                "telegram_chat_id": v["telegram_chat_id"],
-                "message": f"Yangilik: {title.strip()} — {summary.strip()}",
-            },
-            conn,
+    event_id: int,
+    volunteer: dict[str, Any],
+    scanned_token: str,
+    action: str = "check_in",
+    work_date: str | None = None,
+    ts_iso: str | None = None,
+) -> dict[str, Any]:
+    """Agar tadbirda QR yoqilgan bo'lsa, volontyor kelib tadbir QR kodini skanerlab vaqtini saqlaydi."""
+    ev = conn.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
+    if not ev:
+        raise BusinessError("Tadbir topilmadi.")
+    if not ev["qr_enabled"]:
+        raise BusinessError("Bu tadbirda QR-kodli davomat yoqilmagan. Ish boshqaruvchi jadvalda belgilaydi.")
+    eid_from_tok = verify_event_qr_token(scanned_token)
+    if eid_from_tok != event_id or scanned_token.strip() != ev["qr_secret_token"]:
+        raise BusinessError("QR-kod ushbu tadbirga mos emas yoki eskirgan.")
+    return _upsert_attendance(conn, event_id, volunteer["id"], action, "qr_volunteer", volunteer["id"], work_date, ts_iso)
+
+
+def lead_tick_attendance(
+    conn: sqlite3.Connection,
+    event_id: int,
+    actor: dict[str, Any],
+    target_user_id: int,
+    action: str,
+    work_date: str | None = None,
+    ts_iso: str | None = None,
+) -> dict[str, Any]:
+    """Ish boshqaruvchi (bo'lim lead) yoki tadbir asoschisi jadvalda volontyor davomatini belgilaydi."""
+    if not is_event_founder_or_admin(conn, event_id, actor):
+        enr = conn.execute("SELECT department_id FROM enrollments WHERE event_id = ? AND user_id = ?", (event_id, target_user_id)).fetchone()
+        dept_id = enr["department_id"] if enr else None
+        is_dept_lead = bool(
+            dept_id and conn.execute("SELECT 1 FROM departments WHERE id = ? AND lead_user_id = ?", (dept_id, actor["id"])).fetchone()
         )
-    dispatch_outbox(conn)
-    return news_id
+        if not is_dept_lead:
+            raise PermissionDeniedError("Faqat tadbir asoschisi yoki o'z bo'limingiz ish boshqaruvchisi davomat belgilashi mumkin.")
+    return _upsert_attendance(conn, event_id, target_user_id, action, "lead_tick", actor["id"], work_date, ts_iso)
 
 
-def list_plans(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    rows = conn.execute(
-        """
-        SELECT p.*, u.full_name AS owner_name, e.title AS event_title
-        FROM plans p
-        JOIN users u ON u.id = p.owner_id
-        LEFT JOIN events e ON e.id = p.event_id
-        ORDER BY p.plan_date ASC, p.id DESC
-        """
-    ).fetchall()
-    result = []
-    for r in rows:
-        item = dict(r)
-        try:
-            item["checklist"] = json.loads(item["checklist_json"] or "[]")
-        except json.JSONDecodeError:
-            item["checklist"] = []
-        result.append(item)
-    return result
+# =============================================================================
+# 5. PLANLAR, SERTIFIKATLAR VA VOLONTYOR PUBLIC PORTFOLIOSI
+# =============================================================================
 
-
-def create_plan(
-    conn: sqlite3.Connection,
-    owner_id: int,
-    title: str,
-    plan_date: str,
-    district: str,
-    target_volunteers: int,
-    tasks_text: str,
-    event_id: int | None = None,
-) -> int:
-    if not title.strip() or not plan_date.strip():
-        raise BusinessError("Reja nomi va sanasi kiritilishi shart.")
-    tasks = [{"task": line.strip(), "done": False} for line in (tasks_text or "").splitlines() if line.strip()]
+def add_event_plan(conn: sqlite3.Connection, event_id: int, actor: dict[str, Any], title: str, due_date: str, dept_name: str = "Umumiy") -> int:
+    if not is_event_manager(conn, event_id, actor):
+        raise PermissionDeniedError("Faqat tadbir asoschisi yoki bo'lim boshqaruvchisi reja qo'sha oladi.")
+    if not title.strip():
+        raise BusinessError("Reja bandi nomi majburiy.")
     cur = conn.execute(
-        """
-        INSERT INTO plans (title, plan_date, district, target_volunteers, status, checklist_json, event_id, owner_id, created_at)
-        VALUES (?, ?, ?, ?, 'planned', ?, ?, ?, ?)
-        """,
-        (title.strip(), plan_date.strip(), district.strip() or "Chilonzor", max(1, target_volunteers),
-         json.dumps(tasks, ensure_ascii=False), event_id, owner_id, utc_now_iso()),
+        "INSERT INTO event_plans (event_id, title, due_date, department_name, is_done, created_by, created_at) VALUES (?, ?, ?, ?, 0, ?, ?)",
+        (event_id, title.strip(), due_date.strip() or today_date_iso(), dept_name.strip() or "Umumiy", actor["id"], utc_now_iso()),
     )
     return cur.lastrowid
 
 
-def toggle_plan_task(conn: sqlite3.Connection, plan_id: int, task_index: int) -> None:
-    row = conn.execute("SELECT checklist_json FROM plans WHERE id = ?", (plan_id,)).fetchone()
-    if not row:
-        raise BusinessError("Reja topilmadi.")
-    tasks = json.loads(row["checklist_json"] or "[]")
-    if 0 <= task_index < len(tasks):
-        tasks[task_index]["done"] = not bool(tasks[task_index].get("done"))
-        done_count = sum(1 for t in tasks if t.get("done"))
-        new_status = "done" if tasks and done_count == len(tasks) else ("in_progress" if done_count > 0 else "planned")
+def toggle_event_plan(conn: sqlite3.Connection, event_id: int, plan_id: int, actor: dict[str, Any]) -> None:
+    if not is_event_manager(conn, event_id, actor):
+        raise PermissionDeniedError("Rejani o'zgartirish huquqi yo'q.")
+    row = conn.execute("SELECT is_done FROM event_plans WHERE id = ? AND event_id = ?", (plan_id, event_id)).fetchone()
+    if row:
+        conn.execute("UPDATE event_plans SET is_done = ? WHERE id = ?", (0 if row["is_done"] else 1, plan_id))
+
+
+def issue_certificate(
+    conn: sqlite3.Connection,
+    event_id: int,
+    actor: dict[str, Any],
+    volunteer_id: int,
+    title: str = "Faol ko'ngillilik sertifikati",
+    rating: int = 5,
+    review_text: str = "",
+) -> dict[str, Any]:
+    """Tadbir asoschisi volontyorga sertifikat va baho/review yuboradi."""
+    if not is_event_founder_or_admin(conn, event_id, actor):
+        raise PermissionDeniedError("Faqat tadbir asoschisi sertifikat bera oladi.")
+    ev = conn.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
+    enr = conn.execute("SELECT * FROM enrollments WHERE event_id = ? AND user_id = ?", (event_id, volunteer_id)).fetchone()
+    if not ev or not enr:
+        raise BusinessError("Volontyor ushbu tadbirga biriktirilmagan.")
+
+    hours = conn.execute(
+        "SELECT COALESCE(SUM(worked_hours), 0) FROM attendance_records WHERE event_id = ? AND user_id = ?",
+        (event_id, volunteer_id),
+    ).fetchone()[0]
+    rating_clamped = max(1, min(5, int(rating)))
+    cert_code = f"CERT-{event_id}-{volunteer_id}-{secrets.token_hex(3).upper()}"
+    now = utc_now_iso()
+
+    existing = conn.execute("SELECT id, cert_code FROM certificates WHERE event_id = ? AND user_id = ?", (event_id, volunteer_id)).fetchone()
+    if existing:
+        cert_code = existing["cert_code"]
         conn.execute(
-            "UPDATE plans SET checklist_json = ?, status = ? WHERE id = ?",
-            (json.dumps(tasks, ensure_ascii=False), new_status, plan_id),
+            "UPDATE certificates SET title = ?, hours_completed = ?, rating = ?, review_text = ?, issued_at = ? WHERE id = ?",
+            (title.strip() or "Faol ko'ngillilik sertifikati", round(hours, 2), rating_clamped, review_text.strip(), now, existing["id"]),
+        )
+    else:
+        conn.execute(
+            """
+            INSERT INTO certificates (event_id, user_id, cert_code, title, hours_completed, rating, review_text, issued_by, issued_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (event_id, volunteer_id, cert_code, title.strip() or "Faol ko'ngillilik sertifikati", round(hours, 2), rating_clamped, review_text.strip(), actor["id"], now),
         )
 
+    vol = conn.execute("SELECT phone, telegram_chat_id FROM users WHERE id = ?", (volunteer_id,)).fetchone()
+    event_bus.notify(
+        "certificate_issued",
+        {
+            "actor_id": actor["id"],
+            "user_id": volunteer_id,
+            "phone": vol["phone"],
+            "telegram_chat_id": vol["telegram_chat_id"],
+            "message": f"Tabriklaymiz! '{ev['title']}' tadbiri uchun sizga sertifikat ({cert_code}) va baho berildi.",
+        },
+        conn,
+    )
+    dispatch_outbox(conn)
+    return {"cert_code": cert_code, "hours_completed": round(hours, 2)}
 
-def export_dataset(conn: sqlite3.Connection, dataset: str, fmt: str) -> tuple[bytes, str, str]:
-    """Tanlangan jadvalni (events, attendance, volunteers) Factory Method orqali eksport qiladi."""
-    exporter = ExporterFactory.create(fmt)
-    if dataset == "events":
-        title = "Tadbirlar jadvali"
-        headers = ["ID", "Nomi", "Toifa", "Hudud", "Manzil", "Sana", "Holat", "Sig'im", "Band"]
-        events = list_events(conn, include_all=True)
-        rows = [[e["id"], e["title"], e["category"], e["district"], e["address"], e["event_date"], e["status"], e["total_capacity"], e["taken_slots"]] for e in events]
-    elif dataset == "attendance":
-        title = "Davomat va ishlangan soatlar hisoboti"
-        headers = ["Ariza ID", "Ko'ngilli", "Telefon", "Tadbir", "Rol", "Holat", "Keldi", "Ketdi", "Soat"]
-        recs = conn.execute(
+
+def get_volunteer_public_profile(conn: sqlite3.Connection, user_id: int) -> dict[str, Any] | None:
+    """Volontyorning ochiq (public) sahifasi: bio, ko'nikmalar, eski sertifikatlar va reviewlar."""
+    user = conn.execute("SELECT * FROM users WHERE id = ? AND role = 'volunteer'", (user_id,)).fetchone()
+    if not user:
+        return None
+    certs = [
+        dict(c)
+        for c in conn.execute(
             """
-            SELECT a.id, u.full_name, u.phone, e.title, r.name AS role_name, a.status,
-                   a.check_in_at, a.check_out_at, a.worked_hours
-            FROM applications a
-            JOIN users u ON u.id = a.user_id
-            JOIN events e ON e.id = a.event_id
-            JOIN roles r ON r.id = a.role_id
-            ORDER BY a.id DESC
-            """
+            SELECT c.*, e.title AS event_title, e.start_date, e.city, u.company_name
+            FROM certificates c
+            JOIN events e ON e.id = c.event_id
+            JOIN users u ON u.id = e.organizer_id
+            WHERE c.user_id = ?
+            ORDER BY c.issued_at DESC
+            """,
+            (user_id,),
         ).fetchall()
-        rows = [[r["id"], r["full_name"], r["phone"], r["title"], r["role_name"], r["status"], r["check_in_at"], r["check_out_at"], r["worked_hours"]] for r in recs]
-    elif dataset == "volunteers":
-        title = "Ko'ngillilar ro'yxati"
-        headers = ["ID", "Ism familiya", "Telefon", "Hudud", "Ko'nikmalar", "Tasdiqlangan", "Telegram ulangan"]
-        users = conn.execute("SELECT id, full_name, phone, district, skills, is_verified, telegram_chat_id FROM users WHERE role = 'volunteer' ORDER BY id").fetchall()
-        rows = [[u["id"], u["full_name"], u["phone"], u["district"], u["skills"], "Ha" if u["is_verified"] else "Yo'q", "Ha" if u["telegram_chat_id"] else "Yo'q"] for u in users]
+    ]
+    past_events = [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT e.id, e.title, e.start_date, e.end_date, e.city, d.name AS dept_name, en.assigned_role,
+                   COALESCE((SELECT SUM(ar.worked_hours) FROM attendance_records ar WHERE ar.event_id = e.id AND ar.user_id = en.user_id), 0) AS hours
+            FROM enrollments en
+            JOIN events e ON e.id = en.event_id
+            LEFT JOIN departments d ON d.id = en.department_id
+            WHERE en.user_id = ?
+            ORDER BY e.start_date DESC
+            """,
+            (user_id,),
+        ).fetchall()
+    ]
+    total_hours = round(sum(p["hours"] for p in past_events), 2)
+    return {"volunteer": dict(user), "certificates": certs, "events": past_events, "total_hours": total_hours}
+
+
+# =============================================================================
+# 6. TADBIR JADVALLARI VA HUJJATLAR IMPORT / EKSPORT
+# =============================================================================
+
+def export_event_table(
+    conn: sqlite3.Connection,
+    event_id: int,
+    dataset: str,
+    fmt: str,
+    department_id: int | None = None,
+) -> tuple[bytes, str, str]:
+    """Tadbir bo'limlari, ishtirokchilari yoki davomat jadvalini .xlsx/.csv/.json/.pdf ga eksport qiladi."""
+    ev = conn.execute("SELECT title FROM events WHERE id = ?", (event_id,)).fetchone()
+    if not ev:
+        raise BusinessError("Tadbir topilmadi.")
+    exporter = ExporterFactory.create(fmt)
+
+    if dataset == "attendance":
+        title = f"{ev['title']} — Davomat jadvali"
+        headers = ["Volontyor", "Telefon", "Bo'lim", "Rol", "Sana", "Keldi", "Ketdi", "Soat", "Usul"]
+        sql = """
+            SELECT u.full_name, u.phone, COALESCE(d.name, 'Tayinlanmagan') AS dept_name,
+                   en.assigned_role, ar.work_date, ar.check_in_at, ar.check_out_at, ar.worked_hours, ar.method
+            FROM attendance_records ar
+            JOIN users u ON u.id = ar.user_id
+            JOIN enrollments en ON en.event_id = ar.event_id AND en.user_id = ar.user_id
+            LEFT JOIN departments d ON d.id = ar.department_id
+            WHERE ar.event_id = ?
+        """
+        params: list[Any] = [event_id]
+        if department_id:
+            sql += " AND ar.department_id = ?"
+            params.append(department_id)
+        sql += " ORDER BY ar.work_date DESC, u.full_name ASC"
+        rows = [[r["full_name"], r["phone"], r["dept_name"], r["assigned_role"], r["work_date"], r["check_in_at"], r["check_out_at"], r["worked_hours"], r["method"]] for r in conn.execute(sql, params).fetchall()]
+    elif dataset == "members":
+        title = f"{ev['title']} — Bo'limlar va volontyorlar"
+        headers = ["Volontyor", "Telefon", "Bo'lim", "Rol", "Manba", "Qo'shilgan"]
+        sql = """
+            SELECT u.full_name, u.phone, COALESCE(d.name, 'Tayinlanmagan') AS dept_name,
+                   en.assigned_role, en.joined_via, en.created_at
+            FROM enrollments en
+            JOIN users u ON u.id = en.user_id
+            LEFT JOIN departments d ON d.id = en.department_id
+            WHERE en.event_id = ?
+        """
+        params = [event_id]
+        if department_id:
+            sql += " AND en.department_id = ?"
+            params.append(department_id)
+        sql += " ORDER BY dept_name ASC, u.full_name ASC"
+        rows = [[r["full_name"], r["phone"], r["dept_name"], r["assigned_role"], r["joined_via"], r["created_at"][:10]] for r in conn.execute(sql, params).fetchall()]
+    elif dataset == "departments":
+        title = f"{ev['title']} — Bo'limlar ro'yxati"
+        headers = ["ID", "Bo'lim nomi", "Joylashuv", "Sig'im", "Ish boshqaruvchi", "Biriktirilganlar"]
+        depts = conn.execute(
+            """
+            SELECT d.*, u.full_name AS lead_name,
+                   (SELECT COUNT(*) FROM enrollments e WHERE e.department_id = d.id) AS member_cnt
+            FROM departments d LEFT JOIN users u ON u.id = d.lead_user_id
+            WHERE d.event_id = ? ORDER BY d.id
+            """,
+            (event_id,),
+        ).fetchall()
+        rows = [[d["id"], d["name"], d["location"], d["capacity"], d["lead_name"] or "Tayinlanmagan", d["member_cnt"]] for d in depts]
     else:
-        raise BusinessError(f"Noma'lum jadval: {dataset}")
+        raise BusinessError("Jadval turi faqat attendance, members yoki departments bo'lishi mumkin.")
 
     content = exporter.export(title, headers, rows)
-    filename = f"hasharchi_{dataset}.{exporter.extension}"
+    filename = f"event_{event_id}_{dataset}.{exporter.extension}"
     return content, exporter.content_type, filename
 
 
-def import_dataset(
+def import_event_table(
     conn: sqlite3.Connection,
+    event_id: int,
+    actor: dict[str, Any],
     filename: str,
     raw_bytes: bytes,
     target: str,
-    actor_id: int,
     doc_title: str = "",
 ) -> dict[str, Any]:
-    """Excel (.xlsx), CSV yoki JSON fayldan tadbirlar yoki rejalarni import qiladi va hujjatni saqlaydi."""
+    """Excel (.xlsx), CSV yoki JSON fayldan bo'limlar yoki planlarni tadbir ichiga import qiladi."""
+    if not is_event_founder_or_admin(conn, event_id, actor):
+        raise PermissionDeniedError("Faqat tadbir asoschisi jadval import qila oladi.")
     if len(raw_bytes) > 5 * 1024 * 1024:
         raise BusinessError("Fayl hajmi 5 MB dan oshmasligi kerak.")
 
     importer = ImporterFactory.create(filename)
     records = importer.parse(raw_bytes)
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
-    safe_name = f"{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}_{Path(filename).name}"
+    safe_name = f"ev{event_id}_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}_{Path(filename).name}"
     saved_path = settings.upload_dir / safe_name
     saved_path.write_bytes(raw_bytes)
 
@@ -826,46 +867,30 @@ def import_dataset(
     for idx, rec in enumerate(records, start=1):
         norm = {k.lower().strip(): v for k, v in rec.items()}
         try:
-            if target == "events":
-                title = norm.get("title") or norm.get("nomi") or ""
-                district = norm.get("district") or norm.get("hudud") or "Chilonzor"
-                address = norm.get("address") or norm.get("manzil") or district
-                event_date = norm.get("event_date") or norm.get("sana") or "2026-12-25"
-                category = norm.get("category") or norm.get("toifa") or "Ekologiya"
-                desc = norm.get("description") or norm.get("tavsif") or "Import qilingan tadbir"
-                cap = int(norm.get("capacity") or norm.get("sig'im") or norm.get("sigim") or 15)
-                create_event(conn, actor_id, title, category, district, address, event_date, desc, capacity=cap)
+            if target == "departments":
+                name = norm.get("name") or norm.get("nomi") or norm.get("bo'lim") or ""
+                loc = norm.get("location") or norm.get("joylashuv") or ""
+                cap = int(norm.get("capacity") or norm.get("sig'im") or norm.get("sigim") or 10)
+                desc = norm.get("description") or norm.get("tavsif") or ""
+                create_department(conn, event_id, actor, name, loc, cap, desc)
                 imported += 1
             elif target == "plans":
                 title = norm.get("title") or norm.get("nomi") or ""
-                plan_date = norm.get("plan_date") or norm.get("sana") or "2026-12-25"
-                district = norm.get("district") or norm.get("hudud") or "Chilonzor"
-                target_vol = int(norm.get("target_volunteers") or norm.get("maqsad") or 20)
-                tasks_text = norm.get("tasks") or norm.get("vazifalar") or "Tayyorgarlik\nO'tkazish"
-                create_plan(conn, actor_id, title, plan_date, district, target_vol, tasks_text.replace(";", "\n"))
+                due = norm.get("due_date") or norm.get("sana") or today_date_iso()
+                dept_name = norm.get("department") or norm.get("bo'lim") or "Umumiy"
+                add_event_plan(conn, event_id, actor, title, due, dept_name)
                 imported += 1
             else:
-                raise BusinessError("Import turi faqat 'events' yoki 'plans' bo'lishi mumkin.")
+                raise BusinessError("Import turi faqat 'departments' yoki 'plans' bo'lishi mumkin.")
         except Exception as exc:
             errors.append(f"{idx}-qator: {exc}")
 
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else "bin"
     conn.execute(
         """
-        INSERT INTO documents (title, doc_type, file_name, file_path, format, uploaded_by, row_count, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO documents (event_id, title, doc_type, file_name, file_path, format, uploaded_by, row_count, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (doc_title.strip() or f"Import: {Path(filename).name}", target, Path(filename).name, str(saved_path), ext, actor_id, imported, utc_now_iso()),
+        (event_id, doc_title.strip() or Path(filename).name, target, Path(filename).name, str(saved_path), ext, actor["id"], imported, utc_now_iso()),
     )
     return {"imported": imported, "total_rows": len(records), "errors": errors}
-
-
-def list_documents(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    rows = conn.execute(
-        """
-        SELECT d.*, u.full_name AS uploader_name
-        FROM documents d JOIN users u ON u.id = d.uploaded_by
-        ORDER BY d.id DESC
-        """
-    ).fetchall()
-    return [dict(r) for r in rows]

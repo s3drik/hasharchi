@@ -1,15 +1,14 @@
-"""SQLite ma'lumotlar bazasi sxemasi, ulanish boshqaruvi va boshlang'ich namunaviy ma'lumotlar."""
+"""SQLite ma'lumotlar bazasi sxemasi va .env dan bosh administratorni yaratish."""
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
 from app.config import settings
-from app.security import hash_password, sign_qr_payload, utc_now_iso
+from app.security import hash_password, normalize_phone, utc_now_iso
 
 
 SCHEMA_SQL = """
@@ -21,14 +20,21 @@ CREATE TABLE IF NOT EXISTS users (
     phone TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'volunteer',
-    district TEXT NOT NULL DEFAULT 'Chilonzor',
+    company_name TEXT NOT NULL DEFAULT '',
+    verification_doc_path TEXT NOT NULL DEFAULT '',
+    verification_doc_name TEXT NOT NULL DEFAULT '',
+    bio TEXT NOT NULL DEFAULT '',
+    languages TEXT NOT NULL DEFAULT 'O''zbek',
+    district TEXT NOT NULL DEFAULT 'Toshkent',
     skills TEXT NOT NULL DEFAULT '',
+    external_certificates TEXT NOT NULL DEFAULT '',
+    is_public_profile INTEGER NOT NULL DEFAULT 1,
     is_verified INTEGER NOT NULL DEFAULT 0,
     is_blocked INTEGER NOT NULL DEFAULT 0,
-    organizer_approved INTEGER NOT NULL DEFAULT 0,
-    telegram_chat_id TEXT DEFAULT '',
+    organizer_status TEXT NOT NULL DEFAULT 'none',
+    telegram_chat_id TEXT NOT NULL DEFAULT '',
     failed_attempts INTEGER NOT NULL DEFAULT 0,
-    locked_until TEXT DEFAULT '',
+    locked_until TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 
@@ -46,72 +52,85 @@ CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL,
     category TEXT NOT NULL,
-    district TEXT NOT NULL,
+    city TEXT NOT NULL DEFAULT 'Toshkent',
     address TEXT NOT NULL,
-    event_date TEXT NOT NULL,
+    start_date TEXT NOT NULL,
+    end_date TEXT NOT NULL,
     description TEXT NOT NULL,
-    required_gear TEXT NOT NULL DEFAULT '',
     organizer_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    approval_status TEXT NOT NULL DEFAULT 'pending',
+    admin_note TEXT NOT NULL DEFAULT '',
+    invite_code TEXT NOT NULL UNIQUE,
+    qr_enabled INTEGER NOT NULL DEFAULT 0,
+    qr_secret_token TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'active',
     created_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS shifts (
+CREATE TABLE IF NOT EXISTS departments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
-    title TEXT NOT NULL,
-    start_time TEXT NOT NULL,
-    end_time TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS roles (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    shift_id INTEGER NOT NULL REFERENCES shifts(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
-    capacity INTEGER NOT NULL CHECK(capacity > 0)
+    location TEXT NOT NULL DEFAULT '',
+    capacity INTEGER NOT NULL DEFAULT 10 CHECK(capacity > 0),
+    lead_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    description TEXT NOT NULL DEFAULT ''
 );
 
-CREATE TABLE IF NOT EXISTS applications (
+CREATE TABLE IF NOT EXISTS enrollments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
-    shift_id INTEGER NOT NULL REFERENCES shifts(id) ON DELETE CASCADE,
-    role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
-    status TEXT NOT NULL DEFAULT 'pending',
-    rejection_reason TEXT NOT NULL DEFAULT '',
-    qr_token TEXT NOT NULL DEFAULT '',
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    department_id INTEGER REFERENCES departments(id) ON DELETE SET NULL,
+    assigned_role TEXT NOT NULL DEFAULT 'Volontyor',
+    status TEXT NOT NULL DEFAULT 'joined',
+    joined_via TEXT NOT NULL DEFAULT 'portal',
+    created_at TEXT NOT NULL,
+    UNIQUE(event_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS attendance_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    department_id INTEGER REFERENCES departments(id) ON DELETE SET NULL,
+    work_date TEXT NOT NULL,
     check_in_at TEXT NOT NULL DEFAULT '',
     check_out_at TEXT NOT NULL DEFAULT '',
     worked_hours REAL NOT NULL DEFAULT 0.0,
+    method TEXT NOT NULL DEFAULT 'manual',
+    marked_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    UNIQUE(event_id, user_id, work_date)
+);
+
+CREATE TABLE IF NOT EXISTS event_plans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    due_date TEXT NOT NULL,
+    department_name TEXT NOT NULL DEFAULT 'Umumiy',
+    is_done INTEGER NOT NULL DEFAULT 0,
+    created_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     created_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS news (
+CREATE TABLE IF NOT EXISTS certificates (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    cert_code TEXT NOT NULL UNIQUE,
     title TEXT NOT NULL,
-    summary TEXT NOT NULL,
-    body TEXT NOT NULL,
-    category TEXT NOT NULL DEFAULT 'Tadbir',
-    event_id INTEGER REFERENCES events(id) ON DELETE SET NULL,
-    author_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    published_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS plans (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    title TEXT NOT NULL,
-    plan_date TEXT NOT NULL,
-    district TEXT NOT NULL,
-    target_volunteers INTEGER NOT NULL DEFAULT 20,
-    status TEXT NOT NULL DEFAULT 'planned',
-    checklist_json TEXT NOT NULL DEFAULT '[]',
-    event_id INTEGER REFERENCES events(id) ON DELETE SET NULL,
-    owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    created_at TEXT NOT NULL
+    hours_completed REAL NOT NULL DEFAULT 0.0,
+    rating INTEGER NOT NULL DEFAULT 5,
+    review_text TEXT NOT NULL DEFAULT '',
+    issued_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    issued_at TEXT NOT NULL,
+    UNIQUE(event_id, user_id)
 );
 
 CREATE TABLE IF NOT EXISTS documents (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id INTEGER REFERENCES events(id) ON DELETE CASCADE,
     title TEXT NOT NULL,
     doc_type TEXT NOT NULL,
     file_name TEXT NOT NULL,
@@ -169,192 +188,31 @@ def db_session(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
-def init_db(db_path: Path | None = None, seed: bool = True) -> None:
-    """Ma'lumotlar bazasi jadvallarini yaratadi va zarur bo'lsa boshlang'ich ma'lumotlarni kiritadi."""
+def init_db(db_path: Path | None = None) -> None:
+    """Ma'lumotlar bazasi sxemasini yaratadi va .env dagi bosh adminni ta'minlaydi."""
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
     with db_session(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
-        if seed:
-            _seed_if_empty(conn)
+        _ensure_root_admin(conn)
 
 
-def _seed_if_empty(conn: sqlite3.Connection) -> None:
-    count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
-    if count > 0:
-        return
-
-    now = utc_now_iso()
-    users = [
-        ("Admin Hasharchi", "+998901000001", hash_password("Admin123!"), "admin", "Yunusobod", "Boshqaruv, audit", 1, 0, 1, "100001"),
-        ("Kamola Alimova (Tashkilotchi)", "+998901000002", hash_password("Org12345!"), "organizer", "Chilonzor", "Logistika, muvofiqlashtirish", 1, 0, 1, "100002"),
-        ("Sardor Toshqulov (Ko'ngilli)", "+998901000003", hash_password("Vol12345!"), "volunteer", "Chilonzor", "IT, birinchi yordam, foto", 1, 0, 0, "100003"),
-        ("Aziza Karimova (Ko'ngilli)", "+998901000004", hash_password("Vol12345!"), "volunteer", "Mirzo Ulug'bek", "Ekologiya, tarjima", 1, 0, 0, "100004"),
-    ]
-    for u in users:
+def _ensure_root_admin(conn: sqlite3.Connection) -> None:
+    """Faqat .env da ko'rsatilgan birinchi bosh administratorni yaratadi."""
+    admin_phone = normalize_phone(settings.admin_phone)
+    existing = conn.execute("SELECT id FROM users WHERE phone = ?", (admin_phone,)).fetchone()
+    if existing:
         conn.execute(
-            """
-            INSERT INTO users (full_name, phone, password_hash, role, district, skills,
-                               is_verified, is_blocked, organizer_approved, telegram_chat_id, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (*u, now),
+            "UPDATE users SET role = 'admin', is_verified = 1, is_blocked = 0, organizer_status = 'approved' WHERE id = ?",
+            (existing["id"],),
         )
-
-    org_id = conn.execute("SELECT id FROM users WHERE phone = '+998901000002'").fetchone()["id"]
-    vol1_id = conn.execute("SELECT id FROM users WHERE phone = '+998901000003'").fetchone()["id"]
-    vol2_id = conn.execute("SELECT id FROM users WHERE phone = '+998901000004'").fetchone()["id"]
-
-    events = [
-        (
-            "Bo'rijar ariq bo'yini tozalash va ko'kalamzorlashtirish",
-            "Ekologiya",
-            "Chilonzor",
-            "Chilonzor tumani, 4-mavze, Bo'rijar kanali yoqasi",
-            "2026-12-12",
-            "Mahalla faollari va talabalar bilan birgalikda kanal yoqasini chiqindilardan tozalash va 60 ta manzarali ko'chat ekish hashari.",
-            "Qo'lqop, qulay poyabzal, suv idishi",
-            org_id,
-            "active",
-        ),
-        (
-            "TATU kutubxonasi uchun kitoblarni saralash aksiyasi",
-            "Ta'lim",
-            "Yunusobod",
-            "Amir Temur shoh ko'chasi, 108-uy, TATU asosiy binosi",
-            "2026-12-15",
-            "Yangi kelgan o'quv adabiyotlarini bo'limlar bo'yicha kataloglash, stikerlash va javonlarga joylashtirish.",
-            "Noutbuk (ixtiyoriy), bloknot",
-            org_id,
-            "active",
-        ),
-        (
-            "Mehr-saxovat markazida qishki kiyim-kechak tarqatish",
-            "Ijtimoiy",
-            "Mirzo Ulug'bek",
-            "Buyuk Ipak Yo'li ko'chasi, 45-uy",
-            "2026-12-19",
-            "Kam ta'minlangan oilalar uchun yig'ilgan issiq kiyim va oziq-ovqat paketlarini qadoqlash hamda tarqatish.",
-            "Issiq kiyim, shaxsni tasdiqlovchi hujjat",
-            org_id,
-            "active",
-        ),
-    ]
-    event_ids = []
-    for ev in events:
-        cur = conn.execute(
-            """
-            INSERT INTO events (title, category, district, address, event_date, description, required_gear, organizer_id, status, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (*ev, now),
-        )
-        event_ids.append(cur.lastrowid)
-
-    shifts_roles = [
-        (event_ids[0], "Ertalabki smena", "09:00", "13:00", [("Ko'chat ekish", 15), ("Qabulxona va QR nazorat", 3), ("Logistika", 5)]),
-        (event_ids[0], "Tushdan keyingi smena", "14:00", "17:00", [("Hududni tozalash", 12), ("Foto/Media", 2)]),
-        (event_ids[1], "Asosiy smena", "10:00", "14:00", [("Kataloglash", 8), ("Saralash", 10)]),
-        (event_ids[2], "Paketlash smenasi", "09:30", "13:30", [("Qadoqlash", 10), ("Tarqatish", 6)]),
-    ]
-    first_shift_id = None
-    first_role_id = None
-    for eid, stitle, sstart, send, rlist in shifts_roles:
-        scur = conn.execute(
-            "INSERT INTO shifts (event_id, title, start_time, end_time) VALUES (?, ?, ?, ?)",
-            (eid, stitle, sstart, send),
-        )
-        sid = scur.lastrowid
-        if first_shift_id is None:
-            first_shift_id = sid
-        for rname, cap in rlist:
-            rcur = conn.execute(
-                "INSERT INTO roles (shift_id, name, capacity) VALUES (?, ?, ?)",
-                (sid, rname, cap),
-            )
-            if first_role_id is None:
-                first_role_id = rcur.lastrowid
-
-    app_cur = conn.execute(
-        """
-        INSERT INTO applications (user_id, event_id, shift_id, role_id, status, qr_token, created_at)
-        VALUES (?, ?, ?, ?, 'approved', '', ?)
-        """,
-        (vol1_id, event_ids[0], first_shift_id, first_role_id, now),
-    )
-    app_id = app_cur.lastrowid
-    qr_tok = sign_qr_payload(app_id, vol1_id, event_ids[0])
-    conn.execute("UPDATE applications SET qr_token = ? WHERE id = ?", (qr_tok, app_id))
-
+        return
     conn.execute(
         """
-        INSERT INTO applications (user_id, event_id, shift_id, role_id, status, qr_token, check_in_at, check_out_at, worked_hours, created_at)
-        VALUES (?, ?, ?, ?, 'approved', ?, '2026-11-28T09:00:00+00:00', '2026-11-28T13:00:00+00:00', 4.0, ?)
+        INSERT INTO users (
+            full_name, phone, password_hash, role, company_name, bio,
+            is_public_profile, is_verified, is_blocked, organizer_status, created_at
+        )
+        VALUES (?, ?, ?, 'admin', 'Hasharchi Platform Admin', 'Tizim bosh administratori', 0, 1, 0, 'approved', ?)
         """,
-        (vol2_id, event_ids[0], first_shift_id, first_role_id, sign_qr_payload(2, vol2_id, event_ids[0]), now),
-    )
-
-    news_items = [
-        (
-            "Dekabr oyi hasharlar mavsumi ochildi!",
-            "Toshkentning 3 ta tumanida 12–19 dekabr kunlari katta ko'ngillilar tadbirlari rejalashtirildi.",
-            "Bo'rijar kanali bo'yida 60 ta ko'chat ekish, TATU kutubxonasi kitoblarini saralash va Mehr-saxovat aksiyasiga ro'yxatdan o'tish ochiq. Telegram bot orqali eslatmalar avtomatik yuboriladi.",
-            "E'lon",
-            event_ids[0],
-            org_id,
-            now,
-        ),
-        (
-            "QR-kod orqali davomat va soatlar hisobi ishga tushdi",
-            "Endi tadbirga kelish va ketish bir soniyada QR skaner orqali qayd etiladi.",
-            "Har bir tasdiqlangan ko'ngilli profilida va Telegram botida shaxsiy QR chiptasini ko'radi. Tashkilotchi kelish/ketish vaqtini belgilagach, ishlangan soatlar avtomatik PDF hisobotga tushadi.",
-            "Yangilanish",
-            None,
-            org_id,
-            now,
-        ),
-    ]
-    conn.executemany(
-        "INSERT INTO news (title, summary, body, category, event_id, author_id, published_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        news_items,
-    )
-
-    plan_items = [
-        (
-            "Bo'rijar ekologik hashari — tayyorgarlik rejasi",
-            "2026-12-12",
-            "Chilonzor",
-            25,
-            "in_progress",
-            json.dumps([
-                {"task": "60 ta ko'chat va belkuraklarni yetkazish", "done": True},
-                {"task": "Ko'ngillilarni 2 smenaga taqsimlash", "done": True},
-                {"task": "QR nazorat punktini tayyorlash", "done": False},
-                {"task": "Tadbir yakunida PDF hisobot chiqarish", "done": False},
-            ], ensure_ascii=False),
-            event_ids[0],
-            org_id,
-            now,
-        ),
-        (
-            "TATU kitobxonlar aksiyasi — logistika rejasi",
-            "2026-12-15",
-            "Yunusobod",
-            18,
-            "planned",
-            json.dumps([
-                {"task": "Kutubxona bilan xonalarni kelishish", "done": True},
-                {"task": "Excel ro'yxatdan kitob toifalarini import qilish", "done": False},
-                {"task": "Telegram bot orqali eslatma yuborish", "done": False},
-            ], ensure_ascii=False),
-            event_ids[1],
-            org_id,
-            now,
-        ),
-    ]
-    conn.executemany(
-        """
-        INSERT INTO plans (title, plan_date, district, target_volunteers, status, checklist_json, event_id, owner_id, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        plan_items,
+        (settings.admin_name, admin_phone, hash_password(settings.admin_password), utc_now_iso()),
     )

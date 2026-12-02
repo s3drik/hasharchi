@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}Mening portalim — {{ volunteer.full_name }}{% endblock %}
+{% block content %}
+<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:18px;">
+  <div>
+    <h1 style="margin:0;color:var(--green-dark);">Volontyor kabineti</h1>
+    <p class="meta" style="margin:2px 0 0;">Ommaviy havolangiz: <a href="/volunteers/{{ volunteer.id }}">/volunteers/{{ volunteer.id }}</a></p>
+  </div>
+  <span class="badge">Jami ishlagan vaqt: {{ total_hours }} soat</span>
+</div>
+
+<div class="grid-2" style="align-items:start;">
+  <div>
+    <div class="card" style="margin-bottom:18px;">
+      <h2 style="margin-top:0;">Mening tadbirlarim</h2>
+      {% for e in events %}
+      <div style="padding:10px 0;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:10px;">
+        <div>
+          <strong>{{ e.title }}</strong>
+          <div class="meta">{{ e.start_date }} – {{ e.end_date }} · Bo‘lim: <strong>{{ e.dept_name or 'Tayinlanmagan' }}</strong> ({{ e.assigned_role }})</div>
+        </div>
+        <a class="btn btn-sm" href="/events/{{ e.id }}">Tadbir platformasi →</a>
+      </div>
+      {% else %}
+        <p class="meta">Siz hali birorta tadbirga biriktirilmagansiz. <a href="/">Ochiq tadbirlarni ko‘ring</a> yoki taklif havolasi orqali kiring.</p>
+      {% endfor %}
+    </div>
+
+    <div class="card">
+      <h2 style="margin-top:0;">Eski tadbirlardan sertifikat va baholar</h2>
+      {% for c in certificates %}
+      <div style="padding:10px 0;border-bottom:1px solid var(--border);">
+        <div style="display:flex;justify-content:space-between;">
+          <strong>{{ c.event_title }}</strong>
+          <span class="badge">{{ c.rating }} / 5 ★</span>
+        </div>
+        <div class="meta">{{ c.title }} · {{ c.hours_completed }} soat</div>
+        {% if c.review_text %}<p style="margin:4px 0;font-style:italic;">“{{ c.review_text }}”</p>{% endif %}
+        <a class="btn btn-outline btn-sm" href="/certificates/{{ c.id }}/pdf">Sertifikatni yuklab olish (PDF)</a>
+      </div>
+      {% else %}
+        <p class="meta">Tadbir asoschilari tomonidan berilgan sertifikatlar shu yerda chiqadi.</p>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div class="card">
+    <h2 style="margin-top:0;">Ommaviy portfolio ma’lumotlari</h2>
+    <form method="post" action="/me/profile">
+      <label>Ism familiya</label>
+      <input type="text" name="full_name" value="{{ volunteer.full_name }}" required>
+      <label>Shahar / Tuman</label>
+      <input type="text" name="district" value="{{ volunteer.district }}">
+      <label>Tillar (masalan: O‘zbek, Ingliz C1, Rus)</label>
+      <input type="text" name="languages" value="{{ volunteer.languages }}">
+      <label>Ko‘nikmalar</label>
+      <input type="text" name="skills" value="{{ volunteer.skills }}" placeholder="Registration, tarjima, IT yordam...">
+      <label>O‘zingiz haqingizda (Bio)</label>
+      <textarea name="bio" rows="3">{{ volunteer.bio }}</textarea>
+      <label>Avvalgi tadbirlardan sertifikatlar (matn / ro‘yxat)</label>
+      <textarea name="external_certificates" rows="2" placeholder="IOI 2026 Volunteer, Youth Forum...">{{ volunteer.external_certificates }}</textarea>
+      <label style="display:flex;align-items:center;gap:8px;margin-bottom:14px;">
+        <input type="checkbox" name="is_public_profile" value="1" {% if volunteer.is_public_profile %}checked{% endif %} style="width:auto;margin:0;">
+        Ommaviy volontyor sahifam barchaga ko‘rinsin
+      </label>
+      <button class="btn" type="submit">Saqlash</button>
+    </form>
+  </div>
+</div>
+{% endblock %}

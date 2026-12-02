@@ -1,9 +1,8 @@
-"""Hasharchi tizimi uchun avtomatik birlik, integratsiya, chegaraviy va xavfsizlik testlari."""
+"""Hasharchi tizimi uchun keng qamrovli pytest birlik, integratsiya, chegaraviy va xavfsizlik testlari."""
 
 from __future__ import annotations
 
 import io
-import json
 from pathlib import Path
 
 import pytest
@@ -14,33 +13,46 @@ from app.bot import handle_telegram_update
 from app.config import Settings
 from app.database import db_session, init_db
 from app.patterns import ExporterFactory, TelegramBotStrategy, dispatch_outbox
-from app.security import normalize_phone, sanitize_spreadsheet_cell, sign_qr_payload, verify_qr_payload
+from app.security import normalize_phone, sanitize_spreadsheet_cell
 from app.services import (
     BusinessError,
     PermissionDeniedError,
-    apply_for_role,
+    add_event_plan,
+    admin_review_event,
+    admin_review_organizer,
+    assign_member_to_department,
     authenticate_user,
-    cancel_application,
+    create_department,
     create_event,
-    create_news,
-    create_plan,
-    export_dataset,
-    import_dataset,
-    register_user,
-    review_application,
-    scan_qr_attendance,
-    toggle_plan_task,
+    create_sub_admin,
+    export_event_table,
+    get_volunteer_public_profile,
+    import_event_table,
+    issue_certificate,
+    join_by_invite_code,
+    lead_tick_attendance,
+    register_organizer,
+    register_volunteer,
+    toggle_event_plan,
+    toggle_event_qr,
     verify_otp,
+    volunteer_qr_checkin,
 )
 from app.web import app
 
 
 @pytest.fixture()
-def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """Har bir test uchun alohida toza SQLite bazasi va yuklash papkasini sozlaydi."""
+def env_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Har bir test uchun alohida toza SQLite bazasi va yuklash papkasi."""
     db_file = tmp_path / "test_hasharchi.db"
     up_dir = tmp_path / "uploads"
-    test_settings = Settings(db_path=db_file, upload_dir=up_dir)
+    test_settings = Settings(
+        db_path=db_file,
+        upload_dir=up_dir,
+        admin_name="Root Admin",
+        admin_phone="+998901000001",
+        admin_password="AdminStrong!2026",
+    )
 
     import app.config
     import app.database
@@ -54,8 +66,13 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(app.services, "settings", test_settings)
     monkeypatch.setattr(app.web, "settings", test_settings)
 
-    init_db(db_file, seed=True)
+    init_db(db_file)
     return db_file
+
+
+def _make_verified_volunteer(conn, name: str, phone: str, password: str = "VolPass123") -> dict:
+    reg = register_volunteer(conn, name, phone, password)
+    return verify_otp(conn, phone, reg["otp_code"])
 
 
 def test_phone_normalization_and_boundaries():
@@ -67,197 +84,185 @@ def test_phone_normalization_and_boundaries():
         normalize_phone("+99890123456789")
 
 
-def test_register_telegram_contact_and_otp_verification(isolated_env: Path):
-    with db_session(isolated_env) as conn:
-        reg = register_user(conn, "Dilshod Rahimov", "+998915551122", "Secret123")
-        # Telegram botda kontakt ulanadi va pending OTP qaytadi
+def test_env_root_admin_and_subadmin_creation_restriction(env_db: Path):
+    with db_session(env_db) as conn:
+        root_admin = authenticate_user(conn, "+998901000001", "AdminStrong!2026")
+        assert root_admin["role"] == "admin"
+
+        vol = _make_verified_volunteer(conn, "Oddiy Volontyor", "+998902223344")
+        with pytest.raises(PermissionDeniedError):
+            create_sub_admin(conn, vol, "Yolg'on Admin", "+998903334455", "Secret123")
+
+        sub_id = create_sub_admin(conn, root_admin, "Ikkinchi Admin", "+998903334455", "Secret123")
+        sub_admin = authenticate_user(conn, "+998903334455", "Secret123")
+        assert sub_admin["id"] == sub_id and sub_admin["role"] == "admin"
+
+
+def test_two_step_volunteer_registration_with_telegram_otp(env_db: Path):
+    with db_session(env_db) as conn:
+        reg = register_volunteer(conn, "Sardor Toshqulov", "+998915551122", "Secret123")
         bot_res = handle_telegram_update(
             conn,
-            {"message": {"chat": {"id": 998877}, "contact": {"phone_number": "998915551122"}}},
+            {"message": {"chat": {"id": 887766}, "contact": {"phone_number": "998915551122"}}},
         )
         assert reg["otp_code"] in bot_res["reply"]
-
-        # Noto'g'ri kod rad etiladi
         with pytest.raises(BusinessError):
             verify_otp(conn, "+998915551122", "000000")
-
-        # To'g'ri kod tasdiqlaydi
         user = verify_otp(conn, "+998915551122", reg["otp_code"])
         assert user["is_verified"] == 1
-        auth = authenticate_user(conn, "+998915551122", "Secret123")
-        assert auth["id"] == user["id"]
 
 
-def test_login_lockout_after_five_failed_attempts(isolated_env: Path):
-    with db_session(isolated_env) as conn:
+def test_login_lockout_after_five_failed_attempts(env_db: Path):
+    with db_session(env_db) as conn:
+        _make_verified_volunteer(conn, "Sinov Volontyor", "+998901112233", "GoodPass1")
         for i in range(4):
             with pytest.raises(BusinessError, match="noto'g'ri"):
-                authenticate_user(conn, "+998901000003", f"wrong{i}")
+                authenticate_user(conn, "+998901112233", f"bad{i}")
         with pytest.raises(BusinessError, match="bloklandi"):
-            authenticate_user(conn, "+998901000003", "wrong5")
-        # Hatto to'g'ri parol ham blok muddatida kiritilmaydi
+            authenticate_user(conn, "+998901112233", "bad5")
         with pytest.raises(BusinessError, match="vaqtincha bloklangan"):
-            authenticate_user(conn, "+998901000003", "Vol12345!")
+            authenticate_user(conn, "+998901112233", "GoodPass1")
 
 
-def test_role_capacity_waitlist_and_automatic_promotion(isolated_env: Path):
-    with db_session(isolated_env) as conn:
-        org = conn.execute("SELECT * FROM users WHERE role = 'organizer'").fetchone()
-        v1 = register_user(conn, "Birinchi", "+998931110001", "Pass123!")
-        verify_otp(conn, "+998931110001", v1["otp_code"])
-        v2 = register_user(conn, "Ikkinchi", "+998931110002", "Pass123!")
-        verify_otp(conn, "+998931110002", v2["otp_code"])
-
-        eid = create_event(
-            conn, org["id"], "Kichik hashar", "Ekologiya", "Chilonzor", "1-kv",
-            "2026-12-28", "Sinov", shift_title="Smena-1", start_time="10:00", end_time="12:00",
-            role_name="Yordamchi", capacity=1,
+def test_organizer_approval_and_event_approval_workflow(env_db: Path):
+    with db_session(env_db) as conn:
+        admin = authenticate_user(conn, "+998901000001", "AdminStrong!2026")
+        reg = register_organizer(
+            conn, "Kamola Alimova", "IOI 2026 Tashkiliy Qo'mitasi", "+998904445566",
+            "OrgPass123", "guvohnoma.pdf", b"%PDF-1.4 fake-doc",
         )
-        role_id = conn.execute(
-            "SELECT r.id FROM roles r JOIN shifts s ON s.id = r.shift_id WHERE s.event_id = ?", (eid,)
-        ).fetchone()["id"]
+        org = verify_otp(conn, "+998904445566", reg["otp_code"])
+        assert org["organizer_status"] == "pending"
 
-        res1 = apply_for_role(conn, v1["user_id"], role_id)
-        assert res1["status"] == "pending"
-
-        # 2-odam sig'im to'lgani uchun kutish ro'yxatiga tushadi
-        res2 = apply_for_role(conn, v2["user_id"], role_id)
-        assert res2["status"] == "waitlist"
-
-        # 1-odam bekor qilsa, 2-odam avtomatik pending ga ko'tariladi
-        cancel_application(conn, res1["id"], {"id": v1["user_id"], "role": "volunteer"})
-        promoted = conn.execute("SELECT status FROM applications WHERE id = ?", (res2["id"],)).fetchone()
-        assert promoted["status"] == "pending"
-
-
-def test_time_overlap_and_boundary_touching_shifts(isolated_env: Path):
-    with db_session(isolated_env) as conn:
-        org = conn.execute("SELECT * FROM users WHERE role = 'organizer'").fetchone()
-        vol = conn.execute("SELECT * FROM users WHERE phone = '+998901000004'").fetchone()
-
-        e1 = create_event(conn, org["id"], "E1", "Ta'lim", "Yunusobod", "M1", "2026-12-30", "A",
-                          start_time="09:00", end_time="13:00", capacity=5)
-        e2 = create_event(conn, org["id"], "E2", "Ta'lim", "Yunusobod", "M2", "2026-12-30", "B",
-                          start_time="12:00", end_time="15:00", capacity=5)
-        e3 = create_event(conn, org["id"], "E3", "Ta'lim", "Yunusobod", "M3", "2026-12-30", "C",
-                          start_time="13:00", end_time="16:00", capacity=5)
-
-        r1 = conn.execute("SELECT r.id FROM roles r JOIN shifts s ON s.id = r.shift_id WHERE s.event_id = ?", (e1,)).fetchone()["id"]
-        r2 = conn.execute("SELECT r.id FROM roles r JOIN shifts s ON s.id = r.shift_id WHERE s.event_id = ?", (e2,)).fetchone()["id"]
-        r3 = conn.execute("SELECT r.id FROM roles r JOIN shifts s ON s.id = r.shift_id WHERE s.event_id = ?", (e3,)).fetchone()["id"]
-
-        apply_for_role(conn, vol["id"], r1)
-        # To'qnashuv (12:00 < 13:00) rad etilishi kerak
-        with pytest.raises(BusinessError, match="Vaqt to'qnashuvi"):
-            apply_for_role(conn, vol["id"], r2)
-        # Chegara holati: 13:00 da boshlanadigan smena ruxsat etiladi
-        ok = apply_for_role(conn, vol["id"], r3)
-        assert ok["status"] == "pending"
-
-
-def test_idor_protection_prevents_foreign_cancel_and_review(isolated_env: Path):
-    with db_session(isolated_env) as conn:
-        vol1 = dict(conn.execute("SELECT * FROM users WHERE phone = '+998901000003'").fetchone())
-        vol2 = dict(conn.execute("SELECT * FROM users WHERE phone = '+998901000004'").fetchone())
-        app_row = conn.execute("SELECT id FROM applications WHERE user_id = ?", (vol1["id"],)).fetchone()
-
+        # Tasdiqlanmagan tashkilotchi tadbir yarata olmaydi
         with pytest.raises(PermissionDeniedError):
-            cancel_application(conn, app_row["id"], vol2)
+            create_event(conn, org, "IOI 2026", "Xalqaro", "Toshkent", "CAEx", "2026-08-10", "2026-08-17", "Olimpiada")
+
+        # Admin tasdiqlaydi
+        admin_review_organizer(conn, admin, org["id"], "approved")
+        org = dict(conn.execute("SELECT * FROM users WHERE id = ?", (org["id"],)).fetchone())
+
+        ev = create_event(conn, org, "IOI 2026 Uzbekistan", "Xalqaro olimpiada", "Toshkent", "CAEx", "2026-08-10", "2026-08-17", "Volontyorlar dasturi")
+        assert ev["approval_status"] == "pending"
+
+        # Admin tadbirni tasdiqlagach ommaga ochiladi
+        admin_review_event(conn, admin, ev["id"], "approved")
+        ev_row = conn.execute("SELECT approval_status FROM events WHERE id = ?", (ev["id"],)).fetchone()
+        assert ev_row["approval_status"] == "approved"
+
+
+def test_invite_link_departments_lead_tick_and_optional_qr(env_db: Path):
+    with db_session(env_db) as conn:
+        admin = authenticate_user(conn, "+998901000001", "AdminStrong!2026")
+        ev = create_event(conn, admin, "IOI 2026", "Olimpiada", "Toshkent", "CAEx", "2026-08-10", "2026-08-17", "Dastur", qr_enabled=False)
+
+        v_lead = _make_verified_volunteer(conn, "Aziz Lead", "+998905550001")
+        v_worker = _make_verified_volunteer(conn, "Madina Volontyor", "+998905550002")
+        v_outsider = _make_verified_volunteer(conn, "Begona", "+998905550003")
+
+        # Maxsus taklif havolasi orqali tadbirga qo'shilish
+        joined = join_by_invite_code(conn, ev["invite_code"], v_worker["id"])
+        assert joined["enrollment"]["joined_via"] == "invite_link"
+        join_by_invite_code(conn, ev["invite_code"], v_lead["id"])
+        join_by_invite_code(conn, ev["invite_code"], v_outsider["id"])
+
+        dept_id = create_department(conn, ev["id"], admin, "Oshxona", "B-zal", 10, "Ovqatlanish")
+        assign_member_to_department(conn, ev["id"], admin, v_lead["id"], dept_id, "Bo'lim boshqaruvchisi", make_lead=True)
+        assign_member_to_department(conn, ev["id"], admin, v_worker["id"], dept_id, "Koordinator", make_lead=False)
+
+        # QR o'chirilgan paytda volontyor QR skanerlasa rad etiladi
+        with pytest.raises(BusinessError, match="yoqilmagan"):
+            volunteer_qr_checkin(conn, ev["id"], v_worker, "HSH-EVT-1-x-y", "check_in")
+
+        # Begona foydalanuvchi boshqa bo'lim davomatini belgilay olmaydi (IDOR himoyasi)
         with pytest.raises(PermissionDeniedError):
-            review_application(conn, app_row["id"], "approved", vol2)
+            lead_tick_attendance(conn, ev["id"], v_outsider, v_worker["id"], "check_in", "2026-08-10", "2026-08-10T09:00:00+00:00")
+
+        # Bo'lim ish boshqaruvchisi (Lead) jadvalda keldi-kettini belgilaydi
+        lead_tick_attendance(conn, ev["id"], v_lead, v_worker["id"], "check_in", "2026-08-10", "2026-08-10T09:00:00+00:00")
+        done = lead_tick_attendance(conn, ev["id"], v_lead, v_worker["id"], "check_out", "2026-08-10", "2026-08-10T14:30:00+00:00")
+        assert done["worked_hours"] == 5.5
+        assert done["method"] == "lead_tick"
+
+        # Endi QR yoqiladi va volontyor o'zi skanerlaydi
+        qr_token = toggle_event_qr(conn, ev["id"], admin, True)
+        with pytest.raises(BusinessError, match="mos emas"):
+            volunteer_qr_checkin(conn, ev["id"], v_worker, qr_token + "bad", "check_in", "2026-08-11")
+        volunteer_qr_checkin(conn, ev["id"], v_worker, qr_token, "check_in", "2026-08-11", "2026-08-11T08:00:00+00:00")
+        qr_out = volunteer_qr_checkin(conn, ev["id"], v_worker, qr_token, "check_out", "2026-08-11", "2026-08-11T12:00:00+00:00")
+        assert qr_out["worked_hours"] == 4.0
+        assert qr_out["method"] == "qr_volunteer"
 
 
-def test_qr_signature_tampering_and_worked_hours(isolated_env: Path):
-    with db_session(isolated_env) as conn:
-        org = dict(conn.execute("SELECT * FROM users WHERE role = 'organizer'").fetchone())
-        vol = dict(conn.execute("SELECT * FROM users WHERE phone = '+998901000003'").fetchone())
-        eid = create_event(conn, org["id"], "QR Tadbir", "Ekologiya", "Chilonzor", "Bog'", "2026-12-27", "D", capacity=3)
-        rid = conn.execute("SELECT r.id FROM roles r JOIN shifts s ON s.id = r.shift_id WHERE s.event_id = ?", (eid,)).fetchone()["id"]
-        app_res = apply_for_role(conn, vol["id"], rid)
-        rev = review_application(conn, app_res["id"], "approved", org)
-        qr_tok = rev["qr_token"]
+def test_certificates_reviews_and_volunteer_public_profile(env_db: Path):
+    with db_session(env_db) as conn:
+        admin = authenticate_user(conn, "+998901000001", "AdminStrong!2026")
+        ev = create_event(conn, admin, "Tech Forum 2026", "Forum", "Toshkent", "Hilton", "2026-09-01", "2026-09-02", "Forum")
+        vol = _make_verified_volunteer(conn, "Jasur Karimov", "+998906667788")
+        join_by_invite_code(conn, ev["invite_code"], vol["id"])
+        lead_tick_attendance(conn, ev["id"], admin, vol["id"], "check_in", "2026-09-01", "2026-09-01T09:00:00+00:00")
+        lead_tick_attendance(conn, ev["id"], admin, vol["id"], "check_out", "2026-09-01", "2026-09-01T15:00:00+00:00")
 
-        assert verify_qr_payload(qr_tok) is not None
-        assert verify_qr_payload(qr_tok + "x") is None
+        cert = issue_certificate(conn, ev["id"], admin, vol["id"], "Eng faol koordinator", 5, "Ajoyib tashkilotchilik ko'rsatdi!")
+        assert cert["hours_completed"] == 6.0
 
-        # Check-out dan oldin check-in shart
-        with pytest.raises(BusinessError, match="Check-in"):
-            scan_qr_attendance(conn, qr_tok, "check_out", org, "2026-12-27T13:00:00+00:00")
-
-        scan_qr_attendance(conn, qr_tok, "check_in", org, "2026-12-27T09:00:00+00:00")
-        done = scan_qr_attendance(conn, qr_tok, "check_out", org, "2026-12-27T12:30:00+00:00")
-        assert done["worked_hours"] == 3.5
+        pub = get_volunteer_public_profile(conn, vol["id"])
+        assert pub["total_hours"] == 6.0
+        assert len(pub["certificates"]) == 1
+        assert pub["certificates"][0]["review_text"] == "Ajoyib tashkilotchilik ko'rsatdi!"
 
 
-def test_fault_tolerant_outbox_when_telegram_fails(isolated_env: Path):
-    with db_session(isolated_env) as conn:
-        org = dict(conn.execute("SELECT * FROM users WHERE role = 'organizer'").fetchone())
-        vol = dict(conn.execute("SELECT * FROM users WHERE phone = '+998901000004'").fetchone())
-        eid = create_event(conn, org["id"], "Chidamli", "Umumiy", "Chilonzor", "X", "2026-12-29", "Y", capacity=5)
-        rid = conn.execute("SELECT r.id FROM roles r JOIN shifts s ON s.id = r.shift_id WHERE s.event_id = ?", (eid,)).fetchone()["id"]
+def test_department_exports_imports_plans_and_csv_security(env_db: Path):
+    assert sanitize_spreadsheet_cell("=CMD|calc") == "'=CMD|calc"
+    assert sanitize_spreadsheet_cell("+1+2") == "'+1+2"
 
-        # Telegram transport har doim yiqilsa ham ariza saqlanadi
-        res = apply_for_role(conn, vol["id"], rid)
-        assert res["status"] == "pending"
-
-        def failing_transport(_chat, _payload):
-            raise ConnectionError("Telegram API uzildi")
-
-        out = dispatch_outbox(conn, strategy=TelegramBotStrategy(token="fake", transport=failing_transport))
-        assert out["queued_or_failed"] >= 1
-
-
-def test_csv_formula_injection_and_exports(isolated_env: Path):
-    assert sanitize_spreadsheet_cell("=CMD|'/C calc'!A0") == "'=CMD|'/C calc'!A0"
-    assert sanitize_spreadsheet_cell("+SUM(A1:A2)") == "'+SUM(A1:A2)"
-    assert sanitize_spreadsheet_cell("Normal matn") == "Normal matn"
-
-    with db_session(isolated_env) as conn:
-        for fmt, magic in [("xlsx", b"PK"), ("pdf", b"%PDF"), ("csv", b"ID"), ("json", b"{")]:
-            data, _, fname = export_dataset(conn, "events", fmt)
-            assert fname.endswith(f".{fmt}")
-            assert magic in data[:50]
-        with pytest.raises(ValueError):
-            ExporterFactory.create("docx")
-
-
-def test_excel_csv_json_import_and_news_plans(isolated_env: Path):
     wb = Workbook()
     ws = wb.active
-    ws.append(["title", "category", "district", "address", "event_date", "description", "capacity"])
-    ws.append(["Excel Import Hashar", "Ekologiya", "Yakkasaroy", "Shota Rustaveli 12", "2026-12-22", "Import test", 20])
+    ws.append(["name", "location", "capacity", "description"])
+    ws.append(["IT Yordam", "3-zal", "8", "Kompyuterlar nazorati"])
     buf = io.BytesIO()
     wb.save(buf)
 
-    with db_session(isolated_env) as conn:
-        org = dict(conn.execute("SELECT * FROM users WHERE role = 'organizer'").fetchone())
-        res = import_dataset(conn, "tadbirlar.xlsx", buf.getvalue(), "events", org["id"], "Dekabr jadvali")
+    with db_session(env_db) as conn:
+        admin = authenticate_user(conn, "+998901000001", "AdminStrong!2026")
+        ev = create_event(conn, admin, "Import Event", "IT", "Toshkent", "TATU", "2026-10-01", "2026-10-02", "Test")
+        res = import_event_table(conn, ev["id"], admin, "bolimlar.xlsx", buf.getvalue(), "departments", "Bo'limlar")
         assert res["imported"] == 1
-        assert res["errors"] == []
 
-        csv_bytes = "title,plan_date,district,target_volunteers,tasks\nYangi Reja,2026-12-24,Chilonzor,30,1-band;2-band\n".encode("utf-8")
-        res_p = import_dataset(conn, "rejalar.csv", csv_bytes, "plans", org["id"])
-        assert res_p["imported"] == 1
+        pid = add_event_plan(conn, ev["id"], admin, "Sertifikat chop etish", "2026-09-30", "IT Yordam")
+        toggle_event_plan(conn, ev["id"], pid, admin)
+        assert conn.execute("SELECT is_done FROM event_plans WHERE id = ?", (pid,)).fetchone()["is_done"] == 1
 
-        # Yangilik va Reja toggle
-        nid = create_news(conn, org["id"], "Muhim xabar", "Qisqa", "To'liq matn")
-        assert nid > 0
-        pid = create_plan(conn, org["id"], "Tekshiruv", "2026-12-26", "Chilonzor", 10, "A\nB")
-        toggle_plan_task(conn, pid, 0)
-        plan_row = conn.execute("SELECT status FROM plans WHERE id = ?", (pid,)).fetchone()
-        assert plan_row["status"] == "in_progress"
+        for fmt, magic in [("xlsx", b"PK"), ("pdf", b"%PDF"), ("csv", b"Volontyor"), ("json", b"{")]:
+            data, _, fname = export_event_table(conn, ev["id"], "attendance", fmt)
+            assert fname.endswith(f".{fmt}")
+            assert magic in data[:60]
+        with pytest.raises(ValueError):
+            ExporterFactory.create("xml")
 
 
-def test_telegram_bot_commands_and_web_routes(isolated_env: Path):
-    with db_session(isolated_env) as conn:
-        assert "Yaqin hasharlar" in handle_telegram_update(conn, {"message": {"chat": {"id": "100003"}, "text": "/events"}})["reply"]
-        assert "kelish jadvalingiz" in handle_telegram_update(conn, {"message": {"chat": {"id": "100003"}, "text": "/my"}})["reply"]
-        assert "soat" in handle_telegram_update(conn, {"message": {"chat": {"id": "100004"}, "text": "/hours"}})["reply"]
-        assert "yangilik" in handle_telegram_update(conn, {"message": {"chat": {"id": "100003"}, "text": "/news"}})["reply"].lower()
-        assert "plan" in handle_telegram_update(conn, {"message": {"chat": {"id": "100003"}, "text": "/plans"}})["reply"].lower()
+def test_fault_tolerant_outbox_and_telegram_bot(env_db: Path):
+    with db_session(env_db) as conn:
+        reg = register_volunteer(conn, "Bot User", "+998907778899", "Secret123")
+        verify_otp(conn, "+998907778899", reg["otp_code"])
+        handle_telegram_update(conn, {"message": {"chat": {"id": 554433}, "contact": {"phone_number": "998907778899"}}})
 
-    client = TestClient(app)
-    for route in ["/", "/events/1", "/auth", "/news", "/plans", "/documents", "/health"]:
-        resp = client.get(route)
-        assert resp.status_code == 200
-    assert client.get("/export/attendance/pdf").status_code == 200
+        def broken(_chat, _payload):
+            raise ConnectionError("Telegram uzildi")
+
+        out = dispatch_outbox(conn, strategy=TelegramBotStrategy(token="x", transport=broken))
+        assert out["queued_or_failed"] >= 1
+        assert "Assalomu alaykum" in handle_telegram_update(conn, {"message": {"chat": {"id": 554433}, "text": "/start"}})["reply"]
+        assert "soat" in handle_telegram_update(conn, {"message": {"chat": {"id": 554433}, "text": "/hours"}})["reply"]
+
+
+def test_distinct_role_web_routes(env_db: Path):
+    with TestClient(app) as client:
+        for route in ["/", "/login", "/register", "/organizer/register", "/verify-otp", "/health"]:
+            assert client.get(route).status_code == 200
+
+        # Admin .env orqali kiradi va /admin ochiladi
+        login_res = client.post("/login", data={"phone": "+998901000001", "password": "AdminStrong!2026"}, follow_redirects=False)
+        assert login_res.status_code == 303
+        assert login_res.headers["location"].startswith("/admin")
+        assert client.get("/admin").status_code == 200

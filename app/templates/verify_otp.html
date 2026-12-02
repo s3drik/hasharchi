@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Raqamni tasdiqlash (OTP){% endblock %}
+{% block content %}
+<div class="auth-box card">
+  <span class="badge" style="margin-bottom:8px;">2 / 2 qadam</span>
+  <h2 style="margin:4px 0 8px;color:var(--green-dark);">Telegram orqali tasdiqlash</h2>
+  <p class="meta" style="margin-top:0;">
+    Telegram’da <strong>@{{ bot_username }}</strong> botiga kirib <code>/start</code> bosing va kontaktingizni yuboring — 6 xonali kod keladi.
+  </p>
+  <form method="post" action="/verify-otp">
+    <label>Telefon raqami</label>
+    <input type="text" name="phone" value="{{ phone }}" required>
+    <label>6 xonali tasdiqlash kodi</label>
+    <input type="text" name="code" placeholder="123456" maxlength="6" required>
+    <button class="btn" style="width:100%;" type="submit">Tasdiqlash va tugatish</button>
+  </form>
+  <form method="post" action="/resend-otp" style="margin-top:10px;text-align:center;">
+    <input type="hidden" name="phone" value="{{ phone }}">
+    <button class="btn btn-outline btn-sm" type="submit">Kodni qayta yuborish</button>
+  </form>
+</div>
+{% endblock %}

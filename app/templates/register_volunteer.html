@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Volontyor ro‘yxatdan o‘tishi{% endblock %}
+{% block content %}
+<div class="auth-box card">
+  <span class="badge" style="margin-bottom:8px;">1 / 2 qadam</span>
+  <h2 style="margin:4px 0 8px;color:var(--green-dark);">Volontyor hisobi ochish</h2>
+  <p class="meta" style="margin-top:0;">Keyingi qadamda Telegram bot orqali telefon raqamingizni tasdiqlaysiz.</p>
+  <form method="post" action="/register">
+    <label>Ism familiya</label>
+    <input type="text" name="full_name" placeholder="Ism Familiya" required>
+    <label>Telefon raqami</label>
+    <input type="text" name="phone" placeholder="+998901234567" required>
+    <label>Parol (kamida 6 belgi)</label>
+    <input type="password" name="password" required>
+    <button class="btn" style="width:100%;" type="submit">Davom etish →</button>
+  </form>
+  <p class="meta" style="margin-bottom:0;text-align:center;">
+    Tadbir tashkil qilmoqchimisiz? <a href="/organizer/register">Tashkilotchi ro‘yxati</a>
+  </p>
+</div>
+{% endblock %}

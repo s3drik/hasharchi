@@ -1,4 +1,4 @@
-"""Xavfsizlik yordamchi funksiyalari: parol xeshlash, sessiya tokeni, CSV himoyasi."""
+"""Xavfsizlik yordamchi funksiyalari: parol xeshlash, sessiya tokeni, QR imzo va CSV himoyasi."""
 
 from __future__ import annotations
 
@@ -54,6 +54,11 @@ def generate_otp_code() -> str:
     return f"{secrets.randbelow(900000) + 100000}"
 
 
+def generate_invite_code() -> str:
+    """Tadbir uchun maxsus taklif havolasi kodi yaratadi."""
+    return secrets.token_urlsafe(6).replace("-", "").replace("_", "")[:10]
+
+
 def create_session_token(user_id: int, role: str) -> str:
     """Foydalanuvchi ID va rolini HMAC imzoli sessiya tokeniga o'raydi."""
     serializer = URLSafeTimedSerializer(settings.secret_key, salt="hasharchi-session")
@@ -74,26 +79,27 @@ def decode_session_token(token: str, max_age_seconds: int = 86400 * 7) -> dict |
     return None
 
 
-def sign_qr_payload(application_id: int, user_id: int, event_id: int) -> str:
-    """QR-kod uchun qalbakilashtirib bo'lmaydigan HMAC imzoli token yaratadi."""
-    payload = f"{application_id}:{user_id}:{event_id}"
-    sig = hmac.new(settings.secret_key.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
-    return f"HSH-{application_id}-{user_id}-{event_id}-{sig}"
+def sign_event_qr_token(event_id: int, nonce: str = "") -> str:
+    """Tadbir davomat punktiga tegishli HMAC imzoli QR token yaratadi."""
+    salt = nonce or secrets.token_hex(4)
+    payload = f"event:{event_id}:{salt}"
+    sig = hmac.new(settings.secret_key.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()[:14]
+    return f"HSH-EVT-{event_id}-{salt}-{sig}"
 
 
-def verify_qr_payload(code: str) -> tuple[int, int, int] | None:
-    """QR-kod tokenining imzosini tekshiradi va (application_id, user_id, event_id) qaytaradi."""
-    parts = (code or "").strip().split("-")
-    if len(parts) != 5 or parts[0] != "HSH":
+def verify_event_qr_token(token: str) -> int | None:
+    """Tadbir QR tokenini tekshiradi va event_id qaytaradi."""
+    parts = (token or "").strip().split("-")
+    if len(parts) != 5 or parts[0] != "HSH" or parts[1] != "EVT":
         return None
     try:
-        app_id, uid, eid = int(parts[1]), int(parts[2]), int(parts[3])
+        eid = int(parts[2])
     except ValueError:
         return None
-    expected = sign_qr_payload(app_id, uid, eid)
-    if not hmac.compare_digest(code.strip(), expected):
+    expected = sign_event_qr_token(eid, nonce=parts[3])
+    if not hmac.compare_digest(token.strip(), expected):
         return None
-    return app_id, uid, eid
+    return eid
 
 
 def sanitize_spreadsheet_cell(value: object) -> str:
@@ -107,6 +113,11 @@ def sanitize_spreadsheet_cell(value: object) -> str:
 def utc_now_iso() -> str:
     """Joriy UTC vaqtni ISO-8601 formatida qaytaradi."""
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def today_date_iso() -> str:
+    """Joriy UTC sanani YYYY-MM-DD formatida qaytaradi."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
 def add_minutes_iso(minutes: int) -> str:

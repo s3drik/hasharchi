@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Admin Command Center — Hasharchi</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #F1F5F9; color: #0F172A; display: flex; min-height: 100vh; }
+    aside {
+      width: 260px;
+      background: #0F172A;
+      color: #E2E8F0;
+      padding: 22px 16px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      flex-shrink: 0;
+    }
+    .adm-brand { font-size: 18px; font-weight: 800; color: #34D399; margin-bottom: 6px; }
+    .adm-sub { font-size: 12px; color: #94A3B8; margin-bottom: 22px; }
+    .adm-nav a {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px 12px;
+      border-radius: 8px;
+      color: #CBD5E1;
+      text-decoration: none;
+      font-size: 14px;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+    .adm-nav a:hover, .adm-nav a.active { background: #1E293B; color: #FFFFFF; }
+    .pill { background: #059669; color: #fff; font-size: 11px; padding: 2px 7px; border-radius: 999px; }
+    main { flex: 1; padding: 26px 30px; overflow-x: auto; }
+    .card { background: #fff; border: 1px solid #CBD5E1; border-radius: 12px; padding: 20px; margin-bottom: 20px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { border: 1px solid #E2E8F0; padding: 9px 10px; text-align: left; }
+    th { background: #F8FAFC; color: #334155; }
+    .btn { background: #0F172A; color: #fff; border: none; border-radius: 7px; padding: 7px 13px; font-size: 13px; font-weight: 600; cursor: pointer; text-decoration: none; display: inline-block; }
+    .btn-green { background: #059669; }
+    .btn-red { background: #DC2626; }
+    .btn-sm { padding: 5px 10px; font-size: 12px; }
+    .alert { padding: 11px 14px; border-radius: 8px; margin-bottom: 16px; font-size: 14px; }
+    .alert-ok { background: #DCFCE7; color: #14532D; }
+    .alert-err { background: #FEE2E2; color: #991B1B; }
+    input { padding: 8px 10px; border: 1px solid #CBD5E1; border-radius: 7px; font: inherit; width: 100%; margin: 4px 0 10px; }
+    label { font-size: 12px; font-weight: 600; color: #475569; }
+  </style>
+</head>
+<body>
+<aside>
+  <div>
+    <div class="adm-brand">HASHARCHI ADMIN</div>
+    <div class="adm-sub">{{ user.full_name }} ({{ user.phone }})</div>
+    <nav class="adm-nav">
+      <a href="/admin?section=organizers" class="{% if section == 'organizers' %}active{% endif %}">
+        <span>Tashkilotchi so‘rovlari</span>
+        {% if counts.pending_orgs %}<span class="pill">{{ counts.pending_orgs }}</span>{% endif %}
+      </a>
+      <a href="/admin?section=events" class="{% if section == 'events' %}active{% endif %}">
+        <span>Tadbirlarni tasdiqlash</span>
+        {% if counts.pending_events %}<span class="pill">{{ counts.pending_events }}</span>{% endif %}
+      </a>
+      <a href="/admin?section=users" class="{% if section == 'users' %}active{% endif %}">
+        <span>Adminlar &amp; Foydalanuvchilar</span>
+        <span class="pill" style="background:#334155;">{{ counts.users }}</span>
+      </a>
+      <a href="/admin?section=logs" class="{% if section == 'logs' %}active{% endif %}">
+        <span>Audit &amp; Telegram Outbox</span>
+      </a>
+      <a href="/" style="margin-top:16px;border-top:1px solid #1E293B;padding-top:14px;">← Ochiq portal</a>
+    </nav>
+  </div>
+  <form method="post" action="/logout" style="margin:0;">
+    <button class="btn btn-red" style="width:100%;" type="submit">Tizimdan chiqish</button>
+  </form>
+</aside>
+
+<main>
+  {% if msg %}<div class="alert alert-ok">{{ msg }}</div>{% endif %}
+  {% if err %}<div class="alert alert-err">{{ err }}</div>{% endif %}
+
+  {% if section == 'organizers' %}
+  <div class="card">
+    <h2 style="margin-top:0;">Tashkilotchilar ro‘yxati va hujjat tekshiruvi</h2>
+    <table>
+      <thead><tr><th>Korxona / Tashkilot</th><th>Mas’ul</th><th>Telefon</th><th>Yuklangan hujjat</th><th>Holat</th><th>Qaror</th></tr></thead>
+      <tbody>
+        {% for o in pending_orgs %}
+        <tr>
+          <td><strong>{{ o.company_name }}</strong></td>
+          <td>{{ o.full_name }}</td>
+          <td>{{ o.phone }}</td>
+          <td><a class="btn btn-sm" href="/admin/organizers/{{ o.id }}/doc">Hujjatni yuklash ({{ o.verification_doc_name }})</a></td>
+          <td><strong>{{ o.organizer_status }}</strong></td>
+          <td>
+            <form method="post" action="/admin/organizers/{{ o.id }}/review" style="display:flex;gap:6px;margin:0;">
+              <button class="btn btn-green btn-sm" type="submit" name="decision" value="approved">Tasdiqlash</button>
+              <button class="btn btn-red btn-sm" type="submit" name="decision" value="rejected">Rad etish</button>
+            </form>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6">Tashkilotchilar arizasi yo‘q.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  {% elif section == 'events' %}
+  <div class="card">
+    <h2 style="margin-top:0;">Tadbirlarni tasdiqlash</h2>
+    <table>
+      <thead><tr><th>Tadbir</th><th>Tashkilot</th><th>Sana / Shahar</th><th>Holat</th><th>Qaror</th></tr></thead>
+      <tbody>
+        {% for e in events %}
+        <tr>
+          <td><strong>{{ e.title }}</strong><br><a href="/events/{{ e.id }}">Portalni ko‘rish</a></td>
+          <td>{{ e.company_name or e.organizer_name }}</td>
+          <td>{{ e.start_date }} – {{ e.end_date }}<br>{{ e.city }}</td>
+          <td><strong>{{ e.approval_status }}</strong></td>
+          <td>
+            <form method="post" action="/admin/events/{{ e.id }}/review" style="display:flex;gap:6px;margin:0;align-items:center;">
+              <input type="text" name="note" placeholder="Izoh" style="width:140px;margin:0;padding:5px;">
+              <button class="btn btn-green btn-sm" type="submit" name="decision" value="approved">Tasdiqlash</button>
+              <button class="btn btn-red btn-sm" type="submit" name="decision" value="rejected">Rad etish</button>
+            </form>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5">Tadbirlar yo‘q.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  {% elif section == 'users' %}
+  <div class="card">
+    <h2 style="margin-top:0;">Yangi administrator qo‘shish</h2>
+    <form method="post" action="/admin/admins/create" style="display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:10px;align-items:end;">
+      <div><label>Ism familiya</label><input type="text" name="full_name" required style="margin:4px 0 0;"></div>
+      <div><label>Telefon (+998...)</label><input type="text" name="phone" required style="margin:4px 0 0;"></div>
+      <div><label>Parol</label><input type="password" name="password" required style="margin:4px 0 0;"></div>
+      <button class="btn btn-green" type="submit">Admin yaratish</button>
+    </form>
+  </div>
+  <div class="card">
+    <h2 style="margin-top:0;">Barcha foydalanuvchilar</h2>
+    <table>
+      <thead><tr><th>ID</th><th>Ism</th><th>Telefon</th><th>Rol</th><th>Tasdiqlangan</th><th>Holat</th><th>Amal</th></tr></thead>
+      <tbody>
+        {% for u in all_users %}
+        <tr>
+          <td>{{ u.id }}</td>
+          <td>{{ u.full_name }}</td>
+          <td>{{ u.phone }}</td>
+          <td><strong>{{ u.role }}</strong></td>
+          <td>{{ 'Ha' if u.is_verified else 'Yo‘q' }}</td>
+          <td>{{ 'Bloklangan' if u.is_blocked else 'Faol' }}</td>
+          <td>
+            {% if u.id != user.id %}
+            <form method="post" action="/admin/users/{{ u.id }}/toggle-block" style="margin:0;">
+              <button class="btn btn-sm" type="submit">{{ 'Blokdan ochish' if u.is_blocked else 'Bloklash' }}</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  {% elif section == 'logs' %}
+  <div class="card">
+    <h2 style="margin-top:0;">Telegram bildirishnomalar navbati (Outbox)</h2>
+    <table>
+      <thead><tr><th>ID</th><th>Qabul qiluvchi</th><th>Xabar</th><th>Holat</th><th>Izoh</th></tr></thead>
+      <tbody>
+        {% for o in outbox %}
+        <tr><td>{{ o.id }}</td><td>{{ o.telegram_chat_id or o.phone }}</td><td>{{ o.message }}</td><td>{{ o.status }}</td><td>{{ o.last_error }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="card">
+    <h2 style="margin-top:0;">Audit jurnali</h2>
+    <table>
+      <thead><tr><th>Vaqt</th><th>Amal</th><th>Tafsilot</th></tr></thead>
+      <tbody>
+        {% for l in logs %}
+        <tr><td>{{ l.created_at[:19] }}</td><td><strong>{{ l.action }}</strong></td><td>{{ l.details }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</main>
+</body>
+</html>

@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}{{ volunteer.full_name }} — Volontyor portfoliosi{% endblock %}
+{% block content %}
+<div class="card" style="margin-bottom:20px;">
+  <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;align-items:center;">
+    <div>
+      <span class="badge">Volontyor Portfoliosi</span>
+      <h1 style="margin:6px 0 4px;color:var(--green-dark);">{{ volunteer.full_name }}</h1>
+      <p class="meta" style="margin:0;">📍 {{ volunteer.district }} · 🌐 Tillar: {{ volunteer.languages }}</p>
+    </div>
+    <div style="text-align:right;">
+      <div style="font-size:24px;font-weight:800;color:var(--green);">{{ total_hours }} soat</div>
+      <div class="meta">{{ events|length }} ta tadbir · {{ certificates|length }} ta sertifikat</div>
+    </div>
+  </div>
+  {% if volunteer.bio %}<p style="margin-top:14px;">{{ volunteer.bio }}</p>{% endif %}
+  {% if volunteer.skills %}<p class="meta"><strong>Ko‘nikmalar:</strong> {{ volunteer.skills }}</p>{% endif %}
+  {% if volunteer.external_certificates %}
+    <p class="meta"><strong>Avvalgi tadbirlardan sertifikatlar:</strong> {{ volunteer.external_certificates }}</p>
+  {% endif %}
+</div>
+
+<div class="grid-2">
+  <div class="card">
+    <h2 style="margin-top:0;">Sertifikatlar va tashkilotchi baholari</h2>
+    {% for c in certificates %}
+      <div style="padding:12px 0;border-bottom:1px solid var(--border);">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong>{{ c.event_title }}</strong>
+          <span class="badge">{{ c.rating }} / 5 ★</span>
+        </div>
+        <div class="meta">{{ c.title }} · {{ c.hours_completed }} soat · Kod: <code>{{ c.cert_code }}</code></div>
+        {% if c.review_text %}<p style="font-style:italic;margin:6px 0;">“{{ c.review_text }}”</p>{% endif %}
+        <a class="btn btn-outline btn-sm" href="/certificates/{{ c.id }}/pdf">PDF sertifikatni yuklash</a>
+      </div>
+    {% else %}
+      <p class="meta">Hozircha berilgan sertifikatlar yo‘q.</p>
+    {% endfor %}
+  </div>
+
+  <div class="card">
+    <h2 style="margin-top:0;">Qatnashgan tadbirlar tarixi</h2>
+    <table>
+      <thead><tr><th>Tadbir</th><th>Bo‘lim / Rol</th><th>Soat</th></tr></thead>
+      <tbody>
+        {% for e in events %}
+        <tr>
+          <td><a href="/events/{{ e.id }}">{{ e.title }}</a><br><span class="meta">{{ e.start_date }} · {{ e.city }}</span></td>
+          <td>{{ e.dept_name or '—' }}<br><span class="meta">{{ e.assigned_role }}</span></td>
+          <td><strong>{{ e.hours }}</strong></td>
+        </tr>
+        {% else %}
+        <tr><td colspan="3" class="meta">Tadbirlar tarixi bo‘sh.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

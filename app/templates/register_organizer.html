@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Tashkilotchi ro‘yxatdan o‘tishi{% endblock %}
+{% block content %}
+<div class="auth-box card" style="max-width:490px;">
+  <span class="badge" style="margin-bottom:8px;">Tashkilot / Kompaniya arizasi</span>
+  <h2 style="margin:4px 0 8px;color:var(--green-dark);">Tadbir tashkilotchisi bo‘lish</h2>
+  <p class="meta" style="margin-top:0;">Tashkilot nomini kiriting va tasdiqlovchi hujjatni yuklang. Raqam tasdiqlangach, administrator hisobingizni ko‘rib chiqadi.</p>
+  <form method="post" action="/organizer/register" enctype="multipart/form-data">
+    <label>Mas’ul shaxs ism-familiyasi</label>
+    <input type="text" name="full_name" required>
+    <label>Korxona / Tashkilot nomi</label>
+    <input type="text" name="company_name" placeholder="Masalan: IOI 2026 Tashkiliy Qo‘mitasi" required>
+    <label>Telefon raqami</label>
+    <input type="text" name="phone" placeholder="+998901234567" required>
+    <label>Parol</label>
+    <input type="password" name="password" required>
+    <label>Tasdiqlovchi hujjat (PDF, JPG, PNG, DOCX)</label>
+    <input type="file" name="doc_file" accept=".pdf,.png,.jpg,.jpeg,.doc,.docx" required>
+    <button class="btn" style="width:100%;" type="submit">Ariza yuborish va kod olish</button>
+  </form>
+</div>
+{% endblock %}

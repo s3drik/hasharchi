@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block title %}Tashkilotchi kabineti{% endblock %}
+{% block content %}
+<div class="card" style="margin-bottom:20px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+  <div>
+    <h1 style="margin:0;color:var(--green-dark);">{{ user.company_name or 'Tashkilotchi kabineti' }}</h1>
+    <p class="meta" style="margin:4px 0 0;">Mas’ul: {{ user.full_name }} · Hujjat: {{ user.verification_doc_name or 'Yuklanmagan' }}</p>
+  </div>
+  {% if user.organizer_status == 'approved' %}
+    <span class="badge">Hisob administrator tomonidan tasdiqlangan ✓</span>
+  {% elif user.organizer_status == 'rejected' %}
+    <span class="badge badge-danger">Ariza rad etilgan</span>
+  {% else %}
+    <span class="badge badge-warn">Administrator tasdig‘i kutilmoqda</span>
+  {% endif %}
+</div>
+
+<div class="grid-2" style="align-items:start;">
+  <div class="card">
+    <h2 style="margin-top:0;">Yangi tadbir yaratish</h2>
+    {% if user.organizer_status == 'approved' or user.role == 'admin' %}
+    <form method="post" action="/organizer/events/create">
+      <label>Tadbir nomi</label>
+      <input type="text" name="title" placeholder="Masalan: IOI 2026 Volontyorlar dasturi" required>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div><label>Yo‘nalish</label><input type="text" name="category" value="Xalqaro tadbir"></div>
+        <div><label>Shahar</label><input type="text" name="city" value="Toshkent"></div>
+      </div>
+      <label>Manzil</label>
+      <input type="text" name="address" required>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div><label>Boshlanish sanasi</label><input type="date" name="start_date" required></div>
+        <div><label>Tugash sanasi</label><input type="date" name="end_date"></div>
+      </div>
+      <label>Tavsif</label>
+      <textarea name="description" rows="3"></textarea>
+      <label style="display:flex;align-items:center;gap:8px;margin-bottom:14px;">
+        <input type="checkbox" name="qr_enabled" value="1" style="width:auto;margin:0;">
+        Davomat uchun QR-kod skanerlashni yoqish (ixtiyoriy)
+      </label>
+      <button class="btn" type="submit">Tadbir yaratish (Admin tasdig‘iga yuborish)</button>
+    </form>
+    {% else %}
+      <p class="meta">Tadbir yaratish tugmasi administrator tashkilot hujjatingizni tasdiqlaganidan so‘ng faollashadi.</p>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <h2 style="margin-top:0;">Mening tadbirlarim</h2>
+    {% for ev in events %}
+    <div style="padding:12px 0;border-bottom:1px solid var(--border);">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <strong>{{ ev.title }}</strong>
+        <span class="badge {% if ev.approval_status == 'pending' %}badge-warn{% elif ev.approval_status == 'rejected' %}badge-danger{% endif %}">
+          {{ ev.approval_status }}
+        </span>
+      </div>
+      <div class="meta">{{ ev.start_date }} – {{ ev.end_date }} · {{ ev.dept_count }} bo‘lim · {{ ev.member_count }} volontyor</div>
+      <div class="meta" style="margin:4px 0 8px;">Maxsus taklif havolasi: <code>/join/{{ ev.invite_code }}</code></div>
+      {% if ev.admin_note %}<div class="meta" style="color:var(--danger);">Admin izohi: {{ ev.admin_note }}</div>{% endif %}
+      <a class="btn btn-sm" href="/events/{{ ev.id }}">Tadbir platformasini ochish →</a>
+    </div>
+    {% else %}
+      <p class="meta">Hozircha yaratilgan tadbirlar yo‘q.</p>
+    {% endfor %}
+  </div>
+</div>
+{% endblock %}

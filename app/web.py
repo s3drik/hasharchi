@@ -1,4 +1,4 @@
-"""Hasharchi FastAPI veb-ilovasi va HTML/API endpointlari."""
+"""Hasharchi FastAPI veb-ilovasi: rollarga mos alohida interfeyslar va tadbir portali."""
 
 from __future__ import annotations
 
@@ -8,39 +8,44 @@ from typing import Any
 from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
+from app.bot import handle_telegram_update
 from app.config import settings
 from app.database import db_session, init_db
-from app.patterns import dispatch_outbox
-from app.security import create_session_token, decode_session_token
+from app.patterns import dispatch_outbox, generate_certificate_pdf
+from app.security import create_session_token, decode_session_token, today_date_iso
 from app.services import (
     BusinessError,
     PermissionDeniedError,
-    apply_for_role,
+    add_event_plan,
+    admin_review_event,
+    admin_review_organizer,
+    assign_member_to_department,
     authenticate_user,
-    cancel_application,
-    cancel_event,
+    create_department,
     create_event,
-    create_news,
-    create_plan,
-    export_dataset,
+    create_sub_admin,
+    export_event_table,
     generate_qr_png_bytes,
-    get_event_detail,
-    import_dataset,
+    get_volunteer_public_profile,
+    import_event_table,
+    is_event_founder_or_admin,
+    is_event_manager,
+    issue_certificate,
     issue_otp,
-    list_documents,
-    list_events,
-    list_news,
-    list_plans,
-    register_user,
-    review_application,
-    scan_qr_attendance,
-    toggle_plan_task,
+    join_by_invite_code,
+    join_event,
+    lead_tick_attendance,
+    list_public_events,
+    register_organizer,
+    register_volunteer,
+    toggle_event_plan,
+    toggle_event_qr,
     verify_otp,
+    volunteer_qr_checkin,
 )
-from app.bot import handle_telegram_update
 
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
@@ -53,7 +58,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="Hasharchi", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="Hasharchi", version="2.0.0", lifespan=lifespan)
 
 
 def _current_user(request: Request) -> dict[str, Any] | None:
@@ -74,7 +79,8 @@ def _redirect(url: str, msg: str = "", err: str = "") -> RedirectResponse:
         params.append(f"msg={quote(msg)}")
     if err:
         params.append(f"err={quote(err)}")
-    target = f"{url}?{'&'.join(params)}" if params else url
+    sep = "&" if "?" in url else "?"
+    target = f"{url}{sep}{'&'.join(params)}" if params else url
     return RedirectResponse(url=target, status_code=303)
 
 
@@ -89,469 +95,719 @@ def _ctx(request: Request, user: dict[str, Any] | None, **extra: Any) -> dict[st
     }
 
 
+def _home_for_role(role: str) -> str:
+    if role == "admin":
+        return "/admin"
+    if role == "organizer":
+        return "/organizer"
+    return "/me"
+
+
+# =============================================================================
+# 1. OMMAVIY SAHIFALAR VA VOLONTYOR PUBLIC PORTFOLIOSI
+# =============================================================================
+
 @app.get("/", response_class=HTMLResponse)
-def home_page(request: Request, district: str = "", category: str = "", q: str = ""):
+def home_page(request: Request, city: str = "", category: str = "", q: str = ""):
     user = _current_user(request)
     with db_session() as conn:
-        events = list_events(conn, district=district, category=category, query=q)
-        news_items = list_news(conn)[:3]
-        stats = {
-            "events": conn.execute("SELECT COUNT(*) FROM events WHERE status = 'active'").fetchone()[0],
-            "volunteers": conn.execute("SELECT COUNT(*) FROM users WHERE role = 'volunteer'").fetchone()[0],
-            "hours": round(conn.execute("SELECT COALESCE(SUM(worked_hours), 0) FROM applications").fetchone()[0], 1),
-        }
+        events = list_public_events(conn, city=city, category=category, query=q)
+        volunteers = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT u.id, u.full_name, u.district, u.skills, u.languages,
+                       (SELECT COUNT(*) FROM certificates c WHERE c.user_id = u.id) AS cert_count,
+                       COALESCE((SELECT SUM(ar.worked_hours) FROM attendance_records ar WHERE ar.user_id = u.id), 0) AS total_hours
+                FROM users u
+                WHERE u.role = 'volunteer' AND u.is_verified = 1 AND u.is_blocked = 0 AND u.is_public_profile = 1
+                ORDER BY cert_count DESC, total_hours DESC, u.id DESC LIMIT 6
+                """
+            ).fetchall()
+        ]
     return templates.TemplateResponse(
         request,
         "index.html",
-        _ctx(request, user, events=events, news_items=news_items, stats=stats, district=district, category=category, q=q),
+        _ctx(request, user, events=events, volunteers=volunteers, city=city, category=category, q=q),
     )
 
 
-@app.get("/events/{event_id}", response_class=HTMLResponse)
-def event_detail_page(request: Request, event_id: int):
+@app.get("/volunteers/{user_id}", response_class=HTMLResponse)
+def volunteer_public_page(request: Request, user_id: int):
     user = _current_user(request)
     with db_session() as conn:
-        event = get_event_detail(conn, event_id)
-        if not event:
-            raise HTTPException(status_code=404, detail="Tadbir topilmadi")
-        my_apps = {}
-        if user:
-            rows = conn.execute(
-                "SELECT shift_id, status FROM applications WHERE user_id = ? AND event_id = ? AND status != 'cancelled'",
-                (user["id"], event_id),
-            ).fetchall()
-            my_apps = {r["shift_id"]: r["status"] for r in rows}
-    return templates.TemplateResponse(
-        request,
-        "event_detail.html",
-        _ctx(request, user, event=event, my_apps=my_apps),
-    )
+        profile = get_volunteer_public_profile(conn, user_id)
+        if not profile:
+            raise HTTPException(status_code=404, detail="Volontyor topilmadi")
+        if not profile["volunteer"]["is_public_profile"] and (not user or (user["id"] != user_id and user["role"] != "admin")):
+            raise HTTPException(status_code=403, detail="Bu profil yopiq")
+    return templates.TemplateResponse(request, "volunteer_public.html", _ctx(request, user, **profile))
 
 
-@app.post("/roles/{role_id}/apply")
-def apply_role_action(request: Request, role_id: int, event_id: int = Form(...)):
+# =============================================================================
+# 2. MINIMAL 2-QADAMLI KIRISH VA RO'YXATDAN O'TISH
+# =============================================================================
+
+@app.get("/login", response_class=HTMLResponse)
+def login_page(request: Request):
     user = _current_user(request)
-    if not user:
-        return _redirect("/auth", err="Tadbirga yozilish uchun avval tizimga kiring.")
+    return templates.TemplateResponse(request, "login.html", _ctx(request, user, next_url=request.query_params.get("next", "")))
+
+
+@app.post("/login")
+def login_action(phone: str = Form(...), password: str = Form(...), next_url: str = Form("")):
     with db_session() as conn:
         try:
-            res = apply_for_role(conn, user["id"], role_id)
-            label = "kutish ro'yxatiga qo'shildingiz" if res["status"] == "waitlist" else "ariza yuborildi"
-            return _redirect(f"/events/{event_id}", msg=f"Muvaffaqiyatli {label}!")
-        except (BusinessError, PermissionDeniedError) as exc:
-            return _redirect(f"/events/{event_id}", err=str(exc))
+            user = authenticate_user(conn, phone, password)
+            token = create_session_token(user["id"], user["role"])
+            dest = next_url.strip() if next_url.strip().startswith("/") else _home_for_role(user["role"])
+            resp = _redirect(dest, msg=f"Xush kelibsiz, {user['full_name']}!")
+            resp.set_cookie("hasharchi_session", token, httponly=True, samesite="lax")
+            return resp
+        except (BusinessError, PermissionDeniedError, ValueError) as exc:
+            return _redirect("/login", err=str(exc))
 
 
-@app.post("/applications/{app_id}/cancel")
-def cancel_app_action(request: Request, app_id: int):
+@app.get("/register", response_class=HTMLResponse)
+def register_volunteer_page(request: Request):
     user = _current_user(request)
-    if not user:
-        return _redirect("/auth", err="Avval tizimga kiring.")
+    return templates.TemplateResponse(request, "register_volunteer.html", _ctx(request, user))
+
+
+@app.post("/register")
+def register_volunteer_action(full_name: str = Form(...), phone: str = Form(...), password: str = Form(...)):
     with db_session() as conn:
         try:
-            cancel_application(conn, app_id, user)
-            return _redirect("/profile", msg="Ariza bekor qilindi.")
-        except (BusinessError, PermissionDeniedError) as exc:
-            return _redirect("/profile", err=str(exc))
-
-
-@app.get("/auth", response_class=HTMLResponse)
-def auth_page(request: Request):
-    user = _current_user(request)
-    return templates.TemplateResponse(
-        request,
-        "auth.html",
-        _ctx(request, user, phone_hint=request.query_params.get("phone", "")),
-    )
-
-
-@app.post("/auth/register")
-def register_action(
-    full_name: str = Form(...),
-    phone: str = Form(...),
-    password: str = Form(...),
-    role: str = Form("volunteer"),
-    district: str = Form("Chilonzor"),
-    skills: str = Form(""),
-):
-    with db_session() as conn:
-        try:
-            res = register_user(conn, full_name, phone, password, role=role, district=district, skills=skills)
+            res = register_volunteer(conn, full_name, phone, password)
             return _redirect(
-                "/auth",
-                msg=f"Ro'yxatdan o'tildi! Telegram botga kod yuborildi (demo kod: {res['otp_code']}). Quyida tasdiqlang.",
+                f"/verify-otp?phone={quote(res['phone'])}",
+                msg="1-qadam yakunlandi. Telegram botga kirib raqamni ulang va kelgan kodni kiriting.",
             )
         except (BusinessError, ValueError) as exc:
-            return _redirect("/auth", err=str(exc))
+            return _redirect("/register", err=str(exc))
 
 
-@app.post("/auth/verify-otp")
+@app.get("/organizer/register", response_class=HTMLResponse)
+def register_organizer_page(request: Request):
+    user = _current_user(request)
+    return templates.TemplateResponse(request, "register_organizer.html", _ctx(request, user))
+
+
+@app.post("/organizer/register")
+async def register_organizer_action(
+    full_name: str = Form(...),
+    company_name: str = Form(...),
+    phone: str = Form(...),
+    password: str = Form(...),
+    doc_file: UploadFile = File(...),
+):
+    raw = await doc_file.read()
+    with db_session() as conn:
+        try:
+            res = register_organizer(conn, full_name, company_name, phone, password, doc_file.filename or "hujjat.pdf", raw)
+            return _redirect(
+                f"/verify-otp?phone={quote(res['phone'])}",
+                msg="Ariza qabul qilindi. Telegram botdan kodni tasdiqlang; so'ngra administrator hujjatingizni ko'rib chiqadi.",
+            )
+        except (BusinessError, ValueError) as exc:
+            return _redirect("/organizer/register", err=str(exc))
+
+
+@app.get("/verify-otp", response_class=HTMLResponse)
+def verify_otp_page(request: Request):
+    user = _current_user(request)
+    return templates.TemplateResponse(request, "verify_otp.html", _ctx(request, user, phone=request.query_params.get("phone", "")))
+
+
+@app.post("/verify-otp")
 def verify_otp_action(phone: str = Form(...), code: str = Form(...)):
     with db_session() as conn:
         try:
             user = verify_otp(conn, phone, code)
             token = create_session_token(user["id"], user["role"])
-            resp = _redirect("/profile", msg="Telefon raqamingiz tasdiqlandi va tizimga kirdingiz!")
+            resp = _redirect(_home_for_role(user["role"]), msg="Telefon raqamingiz tasdiqlandi!")
             resp.set_cookie("hasharchi_session", token, httponly=True, samesite="lax")
             return resp
         except (BusinessError, ValueError) as exc:
-            return _redirect("/auth", err=str(exc))
+            return _redirect(f"/verify-otp?phone={quote(phone)}", err=str(exc))
 
 
-@app.post("/auth/resend-otp")
+@app.post("/resend-otp")
 def resend_otp_action(phone: str = Form(...)):
     with db_session() as conn:
         try:
-            code = issue_otp(conn, phone)
-            return _redirect("/auth", msg=f"Yangi tasdiqlash kodi yuborildi (demo kod: {code}).")
+            issue_otp(conn, phone)
+            return _redirect(f"/verify-otp?phone={quote(phone)}", msg="Yangi tasdiqlash kodi Telegram botga yuborildi.")
         except (BusinessError, ValueError) as exc:
-            return _redirect("/auth", err=str(exc))
+            return _redirect(f"/verify-otp?phone={quote(phone)}", err=str(exc))
 
 
-@app.post("/auth/login")
-def login_action(phone: str = Form(...), password: str = Form(...)):
-    with db_session() as conn:
-        try:
-            user = authenticate_user(conn, phone, password)
-            token = create_session_token(user["id"], user["role"])
-            resp = _redirect("/profile", msg=f"Xush kelibsiz, {user['full_name']}!")
-            resp.set_cookie("hasharchi_session", token, httponly=True, samesite="lax")
-            return resp
-        except (BusinessError, PermissionDeniedError, ValueError) as exc:
-            return _redirect("/auth", err=str(exc))
-
-
-@app.post("/auth/logout")
+@app.post("/logout")
 def logout_action():
     resp = _redirect("/", msg="Tizimdan chiqdingiz.")
     resp.delete_cookie("hasharchi_session")
     return resp
 
 
-@app.get("/profile", response_class=HTMLResponse)
-def profile_page(request: Request):
+# =============================================================================
+# 3. VOLONTYOR PORTALI (/me) VA SERTIFIKAT PDF
+# =============================================================================
+
+@app.get("/me", response_class=HTMLResponse)
+def volunteer_portal_page(request: Request):
     user = _current_user(request)
     if not user:
-        return _redirect("/auth", err="Profilni ko'rish uchun tizimga kiring.")
+        return _redirect("/login", err="Avval tizimga kiring.")
+    if user["role"] != "volunteer":
+        return _redirect(_home_for_role(user["role"]))
     with db_session() as conn:
-        apps = [
+        profile = get_volunteer_public_profile(conn, user["id"])
+    return templates.TemplateResponse(request, "volunteer_dashboard.html", _ctx(request, user, **profile))
+
+
+@app.post("/me/profile")
+def update_volunteer_profile(
+    request: Request,
+    full_name: str = Form(...),
+    district: str = Form(""),
+    languages: str = Form(""),
+    skills: str = Form(""),
+    bio: str = Form(""),
+    external_certificates: str = Form(""),
+    is_public_profile: str = Form(""),
+):
+    user = _current_user(request)
+    if not user or user["role"] != "volunteer":
+        return _redirect("/login", err="Huquq yetarli emas.")
+    with db_session() as conn:
+        conn.execute(
+            """
+            UPDATE users
+            SET full_name = ?, district = ?, languages = ?, skills = ?, bio = ?, external_certificates = ?, is_public_profile = ?
+            WHERE id = ?
+            """,
+            (
+                full_name.strip() or user["full_name"],
+                district.strip(),
+                languages.strip(),
+                skills.strip(),
+                bio.strip(),
+                external_certificates.strip(),
+                1 if is_public_profile == "1" else 0,
+                user["id"],
+            ),
+        )
+    return _redirect("/me", msg="Volontyor portfoliosi yangilandi.")
+
+
+@app.get("/certificates/{cert_id}/pdf")
+def download_certificate_pdf(cert_id: int):
+    with db_session() as conn:
+        row = conn.execute(
+            """
+            SELECT c.*, u.full_name AS volunteer_name, e.title AS event_title
+            FROM certificates c
+            JOIN users u ON u.id = c.user_id
+            JOIN events e ON e.id = c.event_id
+            WHERE c.id = ?
+            """,
+            (cert_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Sertifikat topilmadi")
+    pdf_bytes = generate_certificate_pdf(
+        row["volunteer_name"],
+        row["event_title"],
+        row["title"],
+        row["cert_code"],
+        row["hours_completed"],
+        row["rating"],
+        row["review_text"],
+        row["issued_at"],
+    )
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{row["cert_code"]}.pdf"'},
+    )
+
+
+# =============================================================================
+# 4. TASHKILOTCHI PORTALI (/organizer)
+# =============================================================================
+
+@app.get("/organizer", response_class=HTMLResponse)
+def organizer_dashboard(request: Request):
+    user = _current_user(request)
+    if not user:
+        return _redirect("/login", err="Tizimga kiring.")
+    if user["role"] not in ("organizer", "admin"):
+        return _redirect(_home_for_role(user["role"]))
+    with db_session() as conn:
+        events = [
             dict(r)
             for r in conn.execute(
                 """
-                SELECT a.*, e.title AS event_title, e.event_date, e.address, s.title AS shift_title,
-                       s.start_time, s.end_time, r.name AS role_name
-                FROM applications a
-                JOIN events e ON e.id = a.event_id
-                JOIN shifts s ON s.id = a.shift_id
-                JOIN roles r ON r.id = a.role_id
-                WHERE a.user_id = ?
-                ORDER BY a.id DESC
+                SELECT e.*, (SELECT COUNT(*) FROM enrollments en WHERE en.event_id = e.id) AS member_count,
+                       (SELECT COUNT(*) FROM departments d WHERE d.event_id = e.id) AS dept_count
+                FROM events e WHERE e.organizer_id = ? ORDER BY e.id DESC
                 """,
                 (user["id"],),
             ).fetchall()
         ]
-        total_hours = round(sum(a["worked_hours"] for a in apps), 2)
-        notifications = [
-            dict(n)
-            for n in conn.execute(
-                "SELECT * FROM notification_outbox WHERE user_id = ? ORDER BY id DESC LIMIT 10",
-                (user["id"],),
-            ).fetchall()
-        ]
-    return templates.TemplateResponse(
-        request,
-        "profile.html",
-        _ctx(request, user, apps=apps, total_hours=total_hours, notifications=notifications),
-    )
+    return templates.TemplateResponse(request, "organizer_dashboard.html", _ctx(request, user, events=events))
 
 
-@app.post("/profile/update")
-def profile_update_action(request: Request, full_name: str = Form(...), district: str = Form(...), skills: str = Form("")):
+@app.post("/organizer/events/create")
+def organizer_create_event(
+    request: Request,
+    title: str = Form(...),
+    category: str = Form(...),
+    city: str = Form("Toshkent"),
+    address: str = Form(...),
+    start_date: str = Form(...),
+    end_date: str = Form(""),
+    description: str = Form(""),
+    qr_enabled: str = Form(""),
+):
     user = _current_user(request)
     if not user:
-        return _redirect("/auth", err="Avval tizimga kiring.")
-    with db_session() as conn:
-        conn.execute(
-            "UPDATE users SET full_name = ?, district = ?, skills = ? WHERE id = ?",
-            (full_name.strip() or user["full_name"], district.strip(), skills.strip(), user["id"]),
-        )
-    return _redirect("/profile", msg="Profil ma'lumotlari yangilandi.")
-
-
-@app.get("/qr/{qr_token}.png")
-def qr_image(qr_token: str):
-    if not qr_token.startswith("HSH-"):
-        raise HTTPException(status_code=400, detail="Noto'g'ri QR token")
-    return Response(content=generate_qr_png_bytes(qr_token), media_type="image/png")
-
-
-@app.get("/news", response_class=HTMLResponse)
-def news_page(request: Request):
-    user = _current_user(request)
-    with db_session() as conn:
-        news_items = list_news(conn)
-        events = list_events(conn)
-    return templates.TemplateResponse(request, "news.html", _ctx(request, user, news_items=news_items, events=events))
-
-
-@app.post("/news/create")
-def news_create_action(
-    request: Request,
-    title: str = Form(...),
-    summary: str = Form(...),
-    body: str = Form(""),
-    category: str = Form("Yangilik"),
-    event_id: str = Form(""),
-):
-    user = _current_user(request)
-    if not user or user["role"] not in ("organizer", "admin"):
-        return _redirect("/news", err="Yangilik qo'shish uchun tashkilotchi yoki admin huquqi kerak.")
-    eid = int(event_id) if event_id.strip().isdigit() else None
+        return _redirect("/login", err="Avval tizimga kiring.")
     with db_session() as conn:
         try:
-            create_news(conn, user["id"], title, summary, body, category=category, event_id=eid)
-            return _redirect("/news", msg="Yangilik nashr qilindi va ko'ngillilarga navbatga qo'yildi!")
-        except BusinessError as exc:
-            return _redirect("/news", err=str(exc))
+            res = create_event(conn, user, title, category, city, address, start_date, end_date, description, qr_enabled=(qr_enabled == "1"))
+            msg = (
+                "Tadbir yaratildi va faollashdi!"
+                if res["approval_status"] == "approved"
+                else "Tadbir yaratildi! Administrator tasdiqlaganidan so'ng volontyorlar uchun ochiladi."
+            )
+            return _redirect("/organizer", msg=msg)
+        except (BusinessError, PermissionDeniedError) as exc:
+            return _redirect("/organizer", err=str(exc))
 
 
-@app.get("/plans", response_class=HTMLResponse)
-def plans_page(request: Request):
+# =============================================================================
+# 5. ALOHIDA TADBIR PLATFORMASI / WORKSPACE (/events/{event_id} & /join/{code})
+# =============================================================================
+
+@app.get("/join/{invite_code}")
+def join_via_invite(request: Request, invite_code: str):
     user = _current_user(request)
-    with db_session() as conn:
-        plans = list_plans(conn)
-        events = list_events(conn)
-    return templates.TemplateResponse(request, "plans.html", _ctx(request, user, plans=plans, events=events))
-
-
-@app.post("/plans/create")
-def plan_create_action(
-    request: Request,
-    title: str = Form(...),
-    plan_date: str = Form(...),
-    district: str = Form("Chilonzor"),
-    target_volunteers: int = Form(20),
-    tasks_text: str = Form(""),
-    event_id: str = Form(""),
-):
-    user = _current_user(request)
-    if not user or user["role"] not in ("organizer", "admin"):
-        return _redirect("/plans", err="Reja yaratish uchun tashkilotchi yoki admin huquqi kerak.")
-    eid = int(event_id) if event_id.strip().isdigit() else None
+    if not user:
+        return _redirect(f"/login?next=/join/{invite_code}", msg="Tadbirga qo'shilish uchun tizimga kiring.")
     with db_session() as conn:
         try:
-            create_plan(conn, user["id"], title, plan_date, district, target_volunteers, tasks_text, event_id=eid)
-            return _redirect("/plans", msg="Yangi reja saqlandi!")
-        except BusinessError as exc:
-            return _redirect("/plans", err=str(exc))
+            res = join_by_invite_code(conn, invite_code, user["id"])
+            return _redirect(f"/events/{res['event']['id']}", msg=f"Siz maxsus havola orqali '{res['event']['title']}' tadbiriga biriktirildingiz!")
+        except (BusinessError, PermissionDeniedError) as exc:
+            return _redirect("/", err=str(exc))
 
 
-@app.post("/plans/{plan_id}/toggle/{task_index}")
-def plan_toggle_action(request: Request, plan_id: int, task_index: int):
+@app.get("/events/{event_id}", response_class=HTMLResponse)
+def event_workspace_page(request: Request, event_id: int, tab: str = "overview", dept_id: str = "", work_date: str = ""):
     user = _current_user(request)
-    if not user or user["role"] not in ("organizer", "admin"):
-        return _redirect("/plans", err="Reja bandini o'zgartirish uchun tashkilotchi huquqi kerak.")
-    with db_session() as conn:
-        toggle_plan_task(conn, plan_id, task_index)
-    return _redirect("/plans", msg="Reja holati yangilandi.")
+    selected_date = work_date.strip() or today_date_iso()
+    dept_filter = int(dept_id) if dept_id.strip().isdigit() else None
 
-
-@app.get("/documents", response_class=HTMLResponse)
-def documents_page(request: Request):
-    user = _current_user(request)
     with db_session() as conn:
-        events = list_events(conn, include_all=True)
-        documents = list_documents(conn)
-        attendance_rows = [
-            dict(r)
-            for r in conn.execute(
+        ev_row = conn.execute(
+            "SELECT e.*, u.full_name AS organizer_name, u.company_name FROM events e JOIN users u ON u.id = e.organizer_id WHERE e.id = ?",
+            (event_id,),
+        ).fetchone()
+        if not ev_row:
+            raise HTTPException(status_code=404, detail="Tadbir topilmadi")
+        ev = dict(ev_row)
+
+        founder = is_event_founder_or_admin(conn, event_id, user)
+        manager = is_event_manager(conn, event_id, user)
+        if ev["approval_status"] != "approved" and not founder:
+            raise HTTPException(status_code=403, detail="Tadbir hali administrator tomonidan tasdiqlanmagan")
+
+        my_enrollment = None
+        if user:
+            enr = conn.execute(
                 """
-                SELECT a.id, u.full_name, e.title AS event_title, r.name AS role_name,
-                       a.status, a.check_in_at, a.check_out_at, a.worked_hours
-                FROM applications a
-                JOIN users u ON u.id = a.user_id
-                JOIN events e ON e.id = a.event_id
-                JOIN roles r ON r.id = a.role_id
-                ORDER BY a.id DESC LIMIT 20
+                SELECT en.*, d.name AS dept_name, d.lead_user_id
+                FROM enrollments en LEFT JOIN departments d ON d.id = en.department_id
+                WHERE en.event_id = ? AND en.user_id = ?
+                """,
+                (event_id, user["id"]),
+            ).fetchone()
+            my_enrollment = dict(enr) if enr else None
+
+        departments = [
+            dict(d)
+            for d in conn.execute(
                 """
+                SELECT d.*, u.full_name AS lead_name,
+                       (SELECT COUNT(*) FROM enrollments e WHERE e.department_id = d.id) AS member_count
+                FROM departments d LEFT JOIN users u ON u.id = d.lead_user_id
+                WHERE d.event_id = ? ORDER BY d.id
+                """,
+                (event_id,),
             ).fetchall()
         ]
+
+        members_sql = """
+            SELECT en.*, u.full_name, u.phone, u.district, d.name AS dept_name, d.lead_user_id,
+                   ar.check_in_at, ar.check_out_at, ar.worked_hours, ar.method,
+                   c.id AS cert_id, c.cert_code, c.rating, c.review_text
+            FROM enrollments en
+            JOIN users u ON u.id = en.user_id
+            LEFT JOIN departments d ON d.id = en.department_id
+            LEFT JOIN attendance_records ar ON ar.event_id = en.event_id AND ar.user_id = en.user_id AND ar.work_date = ?
+            LEFT JOIN certificates c ON c.event_id = en.event_id AND c.user_id = en.user_id
+            WHERE en.event_id = ?
+        """
+        m_params: list[Any] = [selected_date, event_id]
+        if dept_filter:
+            members_sql += " AND en.department_id = ?"
+            m_params.append(dept_filter)
+        members_sql += " ORDER BY dept_name ASC, u.full_name ASC"
+        members = [dict(m) for m in conn.execute(members_sql, m_params).fetchall()]
+
+        plans = [
+            dict(p)
+            for p in conn.execute("SELECT * FROM event_plans WHERE event_id = ? ORDER BY is_done ASC, due_date ASC", (event_id,)).fetchall()
+        ]
+        docs = [
+            dict(doc)
+            for doc in conn.execute(
+                "SELECT d.*, u.full_name AS uploader_name FROM documents d JOIN users u ON u.id = d.uploaded_by WHERE d.event_id = ? ORDER BY d.id DESC",
+                (event_id,),
+            ).fetchall()
+        ]
+        my_cert = None
+        if user:
+            c_row = conn.execute("SELECT * FROM certificates WHERE event_id = ? AND user_id = ?", (event_id, user["id"])).fetchone()
+            my_cert = dict(c_row) if c_row else None
+
+        lead_dept_ids = {d["id"] for d in departments if user and d["lead_user_id"] == user["id"]}
+
     return templates.TemplateResponse(
         request,
-        "documents.html",
-        _ctx(request, user, events=events, documents=documents, attendance_rows=attendance_rows),
+        "event_workspace.html",
+        _ctx(
+            request,
+            user,
+            event=ev,
+            tab=tab,
+            founder=founder,
+            manager=manager,
+            my_enrollment=my_enrollment,
+            departments=departments,
+            members=members,
+            plans=plans,
+            docs=docs,
+            my_cert=my_cert,
+            selected_date=selected_date,
+            dept_filter=dept_filter,
+            lead_dept_ids=lead_dept_ids,
+        ),
     )
 
 
-@app.get("/export/{dataset}/{fmt}")
-def export_route(dataset: str, fmt: str):
+@app.post("/events/{event_id}/join")
+def join_event_action(request: Request, event_id: int):
+    user = _current_user(request)
+    if not user:
+        return _redirect(f"/login?next=/events/{event_id}", err="Qo'shilish uchun tizimga kiring.")
     with db_session() as conn:
         try:
-            data, content_type, filename = export_dataset(conn, dataset, fmt)
+            join_event(conn, event_id, user["id"], via="portal")
+            return _redirect(f"/events/{event_id}", msg="Tadbirga muvaffaqiyatli qo'shildingiz!")
+        except (BusinessError, PermissionDeniedError) as exc:
+            return _redirect(f"/events/{event_id}", err=str(exc))
+
+
+@app.post("/events/{event_id}/departments/create")
+def event_create_dept(
+    request: Request,
+    event_id: int,
+    name: str = Form(...),
+    location: str = Form(""),
+    capacity: int = Form(10),
+    description: str = Form(""),
+):
+    user = _current_user(request)
+    if not user:
+        return _redirect("/login")
+    with db_session() as conn:
+        try:
+            create_department(conn, event_id, user, name, location, capacity, description)
+            return _redirect(f"/events/{event_id}?tab=departments", msg="Bo'lim yaratildi.")
+        except (BusinessError, PermissionDeniedError) as exc:
+            return _redirect(f"/events/{event_id}?tab=departments", err=str(exc))
+
+
+@app.post("/events/{event_id}/members/assign")
+def event_assign_member(
+    request: Request,
+    event_id: int,
+    member_user_id: int = Form(...),
+    department_id: int = Form(...),
+    assigned_role: str = Form("Volontyor"),
+    make_lead: str = Form(""),
+):
+    user = _current_user(request)
+    if not user:
+        return _redirect("/login")
+    with db_session() as conn:
+        try:
+            assign_member_to_department(conn, event_id, user, member_user_id, department_id, assigned_role, make_lead=(make_lead == "1"))
+            return _redirect(f"/events/{event_id}?tab=departments", msg="Volontyor bo'limga biriktirildi.")
+        except (BusinessError, PermissionDeniedError) as exc:
+            return _redirect(f"/events/{event_id}?tab=departments", err=str(exc))
+
+
+@app.post("/events/{event_id}/qr/toggle")
+def event_toggle_qr(request: Request, event_id: int, enabled: str = Form("0")):
+    user = _current_user(request)
+    if not user:
+        return _redirect("/login")
+    with db_session() as conn:
+        try:
+            toggle_event_qr(conn, event_id, user, enabled == "1")
+            return _redirect(f"/events/{event_id}?tab=attendance", msg="QR davomat holati yangilandi.")
+        except PermissionDeniedError as exc:
+            return _redirect(f"/events/{event_id}?tab=attendance", err=str(exc))
+
+
+@app.get("/events/{event_id}/qr.png")
+def event_qr_png(event_id: int):
+    with db_session() as conn:
+        ev = conn.execute("SELECT qr_enabled, qr_secret_token FROM events WHERE id = ?", (event_id,)).fetchone()
+        if not ev or not ev["qr_enabled"] or not ev["qr_secret_token"]:
+            raise HTTPException(status_code=404, detail="QR davomat yoqilmagan")
+    return Response(content=generate_qr_png_bytes(ev["qr_secret_token"]), media_type="image/png")
+
+
+@app.post("/events/{event_id}/attendance/qr-scan")
+def event_volunteer_qr_scan(
+    request: Request,
+    event_id: int,
+    scanned_token: str = Form(...),
+    action: str = Form("check_in"),
+    work_date: str = Form(""),
+):
+    user = _current_user(request)
+    if not user:
+        return _redirect("/login")
+    with db_session() as conn:
+        try:
+            res = volunteer_qr_checkin(conn, event_id, user, scanned_token, action, work_date or None)
+            return _redirect(f"/events/{event_id}?tab=attendance", msg=f"QR davomat saqlandi ({action}, soat: {res['worked_hours']}).")
+        except (BusinessError, PermissionDeniedError) as exc:
+            return _redirect(f"/events/{event_id}?tab=attendance", err=str(exc))
+
+
+@app.post("/events/{event_id}/attendance/tick")
+def event_lead_tick(
+    request: Request,
+    event_id: int,
+    target_user_id: int = Form(...),
+    action: str = Form(...),
+    work_date: str = Form(""),
+):
+    user = _current_user(request)
+    if not user:
+        return _redirect("/login")
+    with db_session() as conn:
+        try:
+            res = lead_tick_attendance(conn, event_id, user, target_user_id, action, work_date or None)
+            return _redirect(f"/events/{event_id}?tab=attendance&work_date={quote(work_date)}", msg=f"Davomat belgilandi (soat: {res['worked_hours']}).")
+        except (BusinessError, PermissionDeniedError) as exc:
+            return _redirect(f"/events/{event_id}?tab=attendance", err=str(exc))
+
+
+@app.post("/events/{event_id}/plans/add")
+def event_plan_add(request: Request, event_id: int, title: str = Form(...), due_date: str = Form(""), dept_name: str = Form("Umumiy")):
+    user = _current_user(request)
+    if not user:
+        return _redirect("/login")
+    with db_session() as conn:
+        try:
+            add_event_plan(conn, event_id, user, title, due_date, dept_name)
+            return _redirect(f"/events/{event_id}?tab=plans", msg="Reja bandi qo'shildi.")
+        except (BusinessError, PermissionDeniedError) as exc:
+            return _redirect(f"/events/{event_id}?tab=plans", err=str(exc))
+
+
+@app.post("/events/{event_id}/plans/{plan_id}/toggle")
+def event_plan_toggle(request: Request, event_id: int, plan_id: int):
+    user = _current_user(request)
+    if not user:
+        return _redirect("/login")
+    with db_session() as conn:
+        try:
+            toggle_event_plan(conn, event_id, plan_id, user)
+            return _redirect(f"/events/{event_id}?tab=plans", msg="Reja holati yangilandi.")
+        except PermissionDeniedError as exc:
+            return _redirect(f"/events/{event_id}?tab=plans", err=str(exc))
+
+
+@app.post("/events/{event_id}/certificates/issue")
+def event_issue_certificate(
+    request: Request,
+    event_id: int,
+    volunteer_id: int = Form(...),
+    title: str = Form("Faol ko'ngillilik sertifikati"),
+    rating: int = Form(5),
+    review_text: str = Form(""),
+):
+    user = _current_user(request)
+    if not user:
+        return _redirect("/login")
+    with db_session() as conn:
+        try:
+            res = issue_certificate(conn, event_id, user, volunteer_id, title, rating, review_text)
+            return _redirect(f"/events/{event_id}?tab=certificates", msg=f"Sertifikat berildi ({res['cert_code']}).")
+        except (BusinessError, PermissionDeniedError) as exc:
+            return _redirect(f"/events/{event_id}?tab=certificates", err=str(exc))
+
+
+@app.get("/events/{event_id}/export/{dataset}/{fmt}")
+def event_export_route(request: Request, event_id: int, dataset: str, fmt: str, dept_id: str = ""):
+    user = _current_user(request)
+    with db_session() as conn:
+        if not is_event_manager(conn, event_id, user):
+            raise HTTPException(status_code=403, detail="Jadvalni eksport qilish huquqi yo'q")
+        did = int(dept_id) if dept_id.strip().isdigit() else None
+        try:
+            data, ctype, fname = export_event_table(conn, event_id, dataset, fmt, department_id=did)
         except (BusinessError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return Response(
-        content=data,
-        media_type=content_type,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
+    return Response(content=data, media_type=ctype, headers={"Content-Disposition": f'attachment; filename="{fname}"'})
 
 
-@app.post("/import")
-async def import_route(
+@app.post("/events/{event_id}/import")
+async def event_import_route(
     request: Request,
-    target: str = Form("events"),
+    event_id: int,
+    target: str = Form("departments"),
     doc_title: str = Form(""),
     file: UploadFile = File(...),
 ):
     user = _current_user(request)
-    if not user or user["role"] not in ("organizer", "admin"):
-        return _redirect("/documents", err="Import qilish uchun tashkilotchi yoki admin sifatida kiring.")
+    if not user:
+        return _redirect("/login")
     raw = await file.read()
     with db_session() as conn:
         try:
-            res = import_dataset(conn, file.filename or "upload.csv", raw, target, user["id"], doc_title)
-            msg = f"Import yakunlandi: {res['imported']}/{res['total_rows']} qator yuklandi."
-            if res["errors"]:
-                msg += f" Xatolar: {'; '.join(res['errors'][:2])}"
-            return _redirect("/documents", msg=msg)
-        except (BusinessError, ValueError) as exc:
-            return _redirect("/documents", err=str(exc))
+            res = import_event_table(conn, event_id, user, file.filename or "upload.csv", raw, target, doc_title)
+            return _redirect(f"/events/{event_id}?tab=tables", msg=f"Import: {res['imported']}/{res['total_rows']} qator yuklandi.")
+        except (BusinessError, PermissionDeniedError, ValueError) as exc:
+            return _redirect(f"/events/{event_id}?tab=tables", err=str(exc))
 
 
-@app.get("/organizer", response_class=HTMLResponse)
-def organizer_page(request: Request):
+# =============================================================================
+# 6. ALOHIDA ADMINISTRATOR BOSHQARUV MARKAZI (/admin)
+# =============================================================================
+
+@app.get("/admin", response_class=HTMLResponse)
+def admin_panel_page(request: Request, section: str = "organizers"):
     user = _current_user(request)
-    if not user or user["role"] not in ("organizer", "admin"):
-        return _redirect("/auth", err="Tashkilotchi yoki admin bo'lib kiring.")
+    if not user or user["role"] != "admin":
+        return _redirect("/login", err="Administrator sifatida tizimga kiring.")
     with db_session() as conn:
-        events = list_events(conn, include_all=True)
-        apps = [
-            dict(r)
-            for r in conn.execute(
+        pending_orgs = [
+            dict(r) for r in conn.execute("SELECT * FROM users WHERE role = 'organizer' ORDER BY CASE organizer_status WHEN 'pending' THEN 0 ELSE 1 END, id DESC").fetchall()
+        ]
+        events = [
+            dict(e)
+            for e in conn.execute(
                 """
-                SELECT a.*, u.full_name, u.phone, e.title AS event_title, e.organizer_id,
-                       s.title AS shift_title, r.name AS role_name
-                FROM applications a
-                JOIN users u ON u.id = a.user_id
-                JOIN events e ON e.id = a.event_id
-                JOIN shifts s ON s.id = a.shift_id
-                JOIN roles r ON r.id = a.role_id
-                ORDER BY a.id DESC
+                SELECT e.*, u.full_name AS organizer_name, u.company_name
+                FROM events e JOIN users u ON u.id = e.organizer_id
+                ORDER BY CASE e.approval_status WHEN 'pending' THEN 0 ELSE 1 END, e.id DESC
                 """
             ).fetchall()
         ]
-        if user["role"] != "admin":
-            apps = [a for a in apps if a["organizer_id"] == user["id"]]
-            events = [e for e in events if e["organizer_id"] == user["id"]]
-        users_list = [dict(u) for u in conn.execute("SELECT * FROM users ORDER BY id").fetchall()] if user["role"] == "admin" else []
-        outbox = [dict(o) for o in conn.execute("SELECT * FROM notification_outbox ORDER BY id DESC LIMIT 15").fetchall()]
+        all_users = [dict(u) for u in conn.execute("SELECT * FROM users ORDER BY role, id DESC").fetchall()]
+        outbox = [dict(o) for o in conn.execute("SELECT * FROM notification_outbox ORDER BY id DESC LIMIT 20").fetchall()]
+        logs = [dict(l) for l in conn.execute("SELECT * FROM audit_logs ORDER BY id DESC LIMIT 20").fetchall()]
+        counts = {
+            "pending_orgs": sum(1 for o in pending_orgs if o["organizer_status"] == "pending"),
+            "pending_events": sum(1 for e in events if e["approval_status"] == "pending"),
+            "users": len(all_users),
+            "admins": sum(1 for u in all_users if u["role"] == "admin"),
+        }
     return templates.TemplateResponse(
         request,
-        "organizer.html",
-        _ctx(request, user, events=events, apps=apps, users_list=users_list, outbox=outbox),
+        "admin_panel.html",
+        _ctx(request, user, section=section, pending_orgs=pending_orgs, events=events, all_users=all_users, outbox=outbox, logs=logs, counts=counts),
     )
 
 
-@app.post("/organizer/events/create")
-def org_create_event(
-    request: Request,
-    title: str = Form(...),
-    category: str = Form(...),
-    district: str = Form(...),
-    address: str = Form(...),
-    event_date: str = Form(...),
-    description: str = Form(""),
-    required_gear: str = Form(""),
-    shift_title: str = Form("Asosiy smena"),
-    start_time: str = Form("09:00"),
-    end_time: str = Form("13:00"),
-    role_name: str = Form("Umumiy ko'ngilli"),
-    capacity: int = Form(15),
-):
+@app.get("/admin/organizers/{target_id}/doc")
+def admin_download_org_doc(request: Request, target_id: int):
     user = _current_user(request)
-    if not user or user["role"] not in ("organizer", "admin"):
-        return _redirect("/auth", err="Huquq yetarli emas.")
+    if not user or user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Faqat administrator ko'rishi mumkin")
     with db_session() as conn:
-        try:
-            create_event(
-                conn, user["id"], title, category, district, address, event_date,
-                description, required_gear, shift_title, start_time, end_time, role_name, capacity,
-            )
-            return _redirect("/organizer", msg="Yangi tadbir yaratildi!")
-        except BusinessError as exc:
-            return _redirect("/organizer", err=str(exc))
+        row = conn.execute("SELECT verification_doc_path, verification_doc_name FROM users WHERE id = ?", (target_id,)).fetchone()
+        if not row or not row["verification_doc_path"] or not Path(row["verification_doc_path"]).exists():
+            raise HTTPException(status_code=404, detail="Hujjat topilmadi")
+        return FileResponse(row["verification_doc_path"], filename=row["verification_doc_name"] or "document")
 
 
-@app.post("/organizer/events/{event_id}/cancel")
-def org_cancel_event(request: Request, event_id: int):
+@app.post("/admin/organizers/{target_id}/review")
+def admin_org_review_action(request: Request, target_id: int, decision: str = Form(...)):
     user = _current_user(request)
-    if not user or user["role"] not in ("organizer", "admin"):
-        return _redirect("/auth", err="Huquq yetarli emas.")
+    if not user or user["role"] != "admin":
+        return _redirect("/login")
     with db_session() as conn:
         try:
-            cancel_event(conn, event_id, user)
-            return _redirect("/organizer", msg="Tadbir bekor qilindi va ko'ngillilar xabardor qilindi.")
+            admin_review_organizer(conn, user, target_id, decision)
+            return _redirect("/admin?section=organizers", msg="Tashkilotchi holati yangilandi.")
         except (BusinessError, PermissionDeniedError) as exc:
-            return _redirect("/organizer", err=str(exc))
+            return _redirect("/admin?section=organizers", err=str(exc))
 
 
-@app.post("/organizer/applications/{app_id}/review")
-def org_review_application(
-    request: Request,
-    app_id: int,
-    decision: str = Form(...),
-    reason: str = Form(""),
-):
+@app.post("/admin/events/{event_id}/review")
+def admin_event_review_action(request: Request, event_id: int, decision: str = Form(...), note: str = Form("")):
     user = _current_user(request)
-    if not user or user["role"] not in ("organizer", "admin"):
-        return _redirect("/auth", err="Huquq yetarli emas.")
+    if not user or user["role"] != "admin":
+        return _redirect("/login")
     with db_session() as conn:
         try:
-            review_application(conn, app_id, decision, user, reason=reason)
-            return _redirect("/organizer", msg="Ariza holati yangilandi!")
+            admin_review_event(conn, user, event_id, decision, note)
+            return _redirect("/admin?section=events", msg="Tadbir holati yangilandi.")
         except (BusinessError, PermissionDeniedError) as exc:
-            return _redirect("/organizer", err=str(exc))
+            return _redirect("/admin?section=events", err=str(exc))
 
 
-@app.post("/organizer/attendance/scan")
-def org_scan_qr(request: Request, qr_code: str = Form(...), action: str = Form("check_in")):
+@app.post("/admin/admins/create")
+def admin_create_admin_action(request: Request, full_name: str = Form(...), phone: str = Form(...), password: str = Form(...)):
     user = _current_user(request)
-    if not user or user["role"] not in ("organizer", "admin"):
-        return _redirect("/auth", err="Huquq yetarli emas.")
+    if not user or user["role"] != "admin":
+        return _redirect("/login")
     with db_session() as conn:
         try:
-            res = scan_qr_attendance(conn, qr_code, action, user)
-            return _redirect("/organizer", msg=f"Davomat qayd etildi: {res['volunteer']} (soat: {res['worked_hours']}).")
-        except (BusinessError, PermissionDeniedError) as exc:
-            return _redirect("/organizer", err=str(exc))
+            create_sub_admin(conn, user, full_name, phone, password)
+            return _redirect("/admin?section=users", msg="Yangi administrator yaratildi.")
+        except (BusinessError, PermissionDeniedError, ValueError) as exc:
+            return _redirect("/admin?section=users", err=str(exc))
 
 
 @app.post("/admin/users/{target_id}/toggle-block")
-def admin_toggle_block(request: Request, target_id: int):
+def admin_toggle_block_action(request: Request, target_id: int):
     user = _current_user(request)
     if not user or user["role"] != "admin":
-        return _redirect("/organizer", err="Faqat administrator bu amalni bajara oladi.")
+        return _redirect("/login")
     with db_session() as conn:
-        row = conn.execute("SELECT is_blocked FROM users WHERE id = ?", (target_id,)).fetchone()
-        if row:
+        row = conn.execute("SELECT id, is_blocked FROM users WHERE id = ?", (target_id,)).fetchone()
+        if row and row["id"] != user["id"]:
             conn.execute("UPDATE users SET is_blocked = ? WHERE id = ?", (0 if row["is_blocked"] else 1, target_id))
-    return _redirect("/organizer", msg="Foydalanuvchi holati yangilandi.")
+    return _redirect("/admin?section=users", msg="Foydalanuvchi holati o'zgartirildi.")
 
 
-@app.post("/admin/users/{target_id}/approve-organizer")
-def admin_approve_org(request: Request, target_id: int):
-    user = _current_user(request)
-    if not user or user["role"] != "admin":
-        return _redirect("/organizer", err="Faqat administrator tashkilotchini tasdiqlaydi.")
-    with db_session() as conn:
-        conn.execute("UPDATE users SET organizer_approved = 1 WHERE id = ?", (target_id,))
-    return _redirect("/organizer", msg="Tashkilotchi hisobi tasdiqlandi.")
-
+# =============================================================================
+# 7. TELEGRAM BOT WEBHOOK & HEALTH
+# =============================================================================
 
 @app.post("/api/telegram/webhook")
 async def telegram_webhook(request: Request):
-    """Telegram Bot API webhook va lokal simulyator uchun yagona nuqta."""
     payload = await request.json()
     with db_session() as conn:
         result = handle_telegram_update(conn, payload)

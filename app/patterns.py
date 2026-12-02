@@ -327,3 +327,38 @@ class ImporterFactory:
         if not importer_cls:
             raise ValueError("Faqat .xlsx, .csv yoki .json fayllar import qilinadi.")
         return importer_cls()
+
+
+def generate_certificate_pdf(
+    volunteer_name: str,
+    event_title: str,
+    cert_title: str,
+    cert_code: str,
+    hours_completed: float,
+    rating: int,
+    review_text: str,
+    issued_at: str,
+) -> bytes:
+    """Ko'ngilli uchun rasmiy PDF sertifikat yaratadi."""
+    out = io.BytesIO()
+    doc = SimpleDocTemplate(out, pagesize=A4, leftMargin=45, rightMargin=45, topMargin=55, bottomMargin=45)
+    styles = getSampleStyleSheet()
+    elements: list[Any] = [
+        Paragraph("HASHARCHI VOLUNTEER CERTIFICATE", styles["Title"]),
+        Spacer(1, 14),
+        Paragraph(f"Sertifikat kodi: <b>{cert_code}</b>", styles["Normal"]),
+        Spacer(1, 12),
+        Paragraph(f"<b>{volunteer_name}</b>", styles["Heading1"]),
+        Spacer(1, 6),
+        Paragraph(f"Tadbir: <b>{event_title}</b>", styles["Heading3"]),
+        Paragraph(f"Taqdirlash / Yo'nalish: {cert_title}", styles["Normal"]),
+        Paragraph(f"Tasdiqlangan ish vaqti: <b>{hours_completed} soat</b>", styles["Normal"]),
+        Paragraph(f"Tashkilotchi bahosi: {rating} / 5", styles["Normal"]),
+    ]
+    if review_text:
+        elements.append(Spacer(1, 10))
+        elements.append(Paragraph(f"Tashkilotchi izohi: <i>\"{review_text}\"</i>", styles["Normal"]))
+    elements.append(Spacer(1, 22))
+    elements.append(Paragraph(f"Berilgan sana: {issued_at[:10]}", styles["Normal"]))
+    doc.build(elements)
+    return out.getvalue()

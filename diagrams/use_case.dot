@@ -6,37 +6,35 @@
         edge [fontname="DejaVu Sans", fontsize=9, color="#374151"];
 
         subgraph cluster_sys {
-            label="«Hasharchi» axborot tizimi";
+            label="«Hasharchi» Platformasi";
             style="rounded,filled";
-            fillcolor="#F4F9F6";
+            fillcolor="#F6F9F7";
             color="#176B4D";
             penwidth=1.6;
 
             node [shape=ellipse, style=filled, fillcolor="#FFFFFF", color="#176B4D"];
-            UC1 [label="Ro'yxatdan o'tish va\nTelegram OTP tasdiqlash"];
-            UC2 [label="Tadbirlarni izlash\nva filtrlash"];
-            UC3 [label="Rol va smenaga\nyozilish (Waitlist)"];
-            UC4 [label="Yangiliklar va\nplanlarni ko'rish"];
-            UC5 [label="Shaxsiy QR chipta va\nsoatlarni ko'rish"];
-            UC6 [label="Tadbir, smena va\nrol yaratish"];
-            UC7 [label="Arizalarni tasdiqlash /\nsabab bilan rad etish"];
-            UC8 [label="QR orqali keldi-ketdi\nbelgilash (Check-in/out)"];
-            UC9 [label="Hujjatlar va Excel/CSV/\nJSON/PDF import-eksport"];
-            UC10 [label="Yangilik va plan\ne'lon qilish"];
-            UC11 [label="Foydalanuvchini bloklash /\ntashkilotchini tasdiqlash"];
-            UC12 [label="Telegram botda\neslatma olish"];
+            UC1 [label="2-qadamli ro'yxatdan o'tish\nva Telegram OTP tasdiqlash"];
+            UC2 [label="Ommaviy portfolio, sertifikat\nva reviewlarni ko'rish"];
+            UC3 [label="Taklif havolasi (/join) orqali\ntadbirga biriktirilish"];
+            UC4 [label="QR yoqilgan bo'lsa skaner\norqali davomat belgilash"];
+            UC5 [label="Korxona va hujjat yuklab\ntashkilotchi arizasi berish"];
+            UC6 [label="Tadbir, bo'limlar va ish\nboshqaruvchilarni tayinlash"];
+            UC7 [label="Jadvalda volontyor keldi-ketti\n(tick) belgilash va eksport"];
+            UC8 [label="Volontyorga sertifikat va\nbaho (review) yuborish"];
+            UC9 [label="Tashkilotchi va tadbirlarni\ntasdiqlash / yangi Admin yaratish"];
         }
 
         node [shape=box, style="rounded,filled", fillcolor="#E7F2EC", color="#176B4D", penwidth=1.4];
-        Kongilli [label="Ko'ngilli\n(Aktor)"];
-        Tashkilotchi [label="Tashkilotchi\n(Aktor)"];
-        Admin [label="Administrator\n(Aktor)"];
-        TgBot [label="Telegram Bot API\n(Tashqi tizim)", fillcolor="#FEF3C7", color="#B45309"];
+        Vol [label="Volontyor\n(Aktor)"];
+        Lead [label="Ish boshqaruvchi\n(Bo'lim Lead)"];
+        Org [label="Tadbir asoschisi\n(Tashkilotchi)"];
+        Admin [label="Administrator\n(.env / Sub-admin)", fillcolor="#0F172A", fontcolor="#FFFFFF", color="#0F172A"];
+        Tg [label="Telegram Bot API\n(OTP & Eslatma)", fillcolor="#FEF3C7", color="#B45309"];
 
-        Kongilli -> {UC1 UC2 UC3 UC4 UC5};
-        Tashkilotchi -> {UC1 UC6 UC7 UC8 UC9 UC10};
-        Admin -> {UC11 UC9};
-        {UC1 UC7 UC8 UC10} -> TgBot [style=dashed, label="navbat"];
-        TgBot -> UC12;
+        Vol -> {UC1 UC2 UC3 UC4};
+        Lead -> {UC7};
+        Org -> {UC1 UC5 UC6 UC7 UC8};
+        Admin -> {UC9};
+        {UC1 UC6 UC8 UC9} -> Tg [style=dashed, label="navbat"];
     }
     
