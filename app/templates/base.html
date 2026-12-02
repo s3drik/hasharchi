@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{% block title %}Hasharchi{% endblock %} — Ko'ngillilar platformasi</title>
+  <style>
+    :root {
+      --green: #176B4D;
+      --green-dark: #104E38;
+      --mint: #E7F2EC;
+      --mint-light: #F4F9F6;
+      --accent: #E89B3C;
+      --text: #1F2937;
+      --muted: #5B6B63;
+      --border: #CBE0D4;
+      --danger: #B91C1C;
+      --danger-bg: #FEE2E2;
+      --ok-bg: #DCFCE7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      color: var(--text);
+      background: var(--mint-light);
+      line-height: 1.5;
+    }
+    a { color: var(--green); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    header {
+      background: #ffffff;
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    .nav-wrap {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 12px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 800;
+      font-size: 20px;
+      color: var(--green);
+    }
+    .brand-badge {
+      background: var(--green);
+      color: #fff;
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+    }
+    nav {
+      display: flex;
+      gap: 14px;
+      align-items: center;
+      flex-wrap: wrap;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    nav a { color: var(--text); padding: 6px 10px; border-radius: 8px; }
+    nav a:hover { background: var(--mint); text-decoration: none; }
+    .container { max-width: 1120px; margin: 0 auto; padding: 22px 18px 48px; }
+    .hero {
+      background: linear-gradient(135deg, var(--green) 0%, #1E825E 100%);
+      color: #fff;
+      border-radius: 16px;
+      padding: 26px 28px;
+      margin-bottom: 22px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 20px;
+      flex-wrap: wrap;
+    }
+    .hero h1 { margin: 0 0 8px; font-size: 28px; }
+    .hero p { margin: 0; opacity: 0.92; max-width: 620px; }
+    .stats-row { display: flex; gap: 14px; flex-wrap: wrap; }
+    .stat-pill {
+      background: rgba(255, 255, 255, 0.14);
+      padding: 10px 16px;
+      border-radius: 12px;
+      text-align: center;
+      min-width: 105px;
+    }
+    .stat-pill strong { display: block; font-size: 22px; }
+    .stat-pill span { font-size: 12px; opacity: 0.9; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 16px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 18px; }
+    .card {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+      box-shadow: 0 1px 3px rgba(16, 78, 56, 0.05);
+    }
+    .card h2, .card h3 { margin-top: 0; color: var(--green-dark); }
+    .btn {
+      display: inline-block;
+      background: var(--green);
+      color: #fff;
+      border: none;
+      border-radius: 9px;
+      padding: 9px 15px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:hover { background: var(--green-dark); text-decoration: none; }
+    .btn-accent { background: var(--accent); color: #1F2937; }
+    .btn-accent:hover { background: #D4882A; }
+    .btn-outline { background: #fff; color: var(--green); border: 1px solid var(--green); }
+    .btn-outline:hover { background: var(--mint); }
+    .btn-danger { background: var(--danger); color: #fff; }
+    .btn-sm { padding: 6px 10px; font-size: 12px; }
+    .badge {
+      display: inline-block;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--mint);
+      color: var(--green-dark);
+    }
+    .badge-warn { background: #FEF3C7; color: #92400E; }
+    .badge-danger { background: var(--danger-bg); color: var(--danger); }
+    .alert {
+      padding: 12px 16px;
+      border-radius: 10px;
+      margin-bottom: 16px;
+      font-weight: 500;
+    }
+    .alert-ok { background: var(--ok-bg); color: #14532D; border: 1px solid #86EFAC; }
+    .alert-err { background: var(--danger-bg); color: var(--danger); border: 1px solid #FCA5A5; }
+    input, select, textarea {
+      width: 100%;
+      padding: 9px 11px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font: inherit;
+      margin-top: 4px;
+      margin-bottom: 10px;
+      background: #fff;
+    }
+    label { font-size: 13px; font-weight: 600; color: var(--muted); }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; background: #fff; }
+    th, td { border: 1px solid var(--border); padding: 9px 10px; text-align: left; }
+    th { background: var(--mint); color: var(--green-dark); }
+    .meta { font-size: 13px; color: var(--muted); margin: 4px 0; }
+    footer {
+      border-top: 1px solid var(--border);
+      background: #fff;
+      padding: 18px;
+      text-align: center;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .progress-bar { height: 8px; background: var(--mint); border-radius: 999px; overflow: hidden; margin: 8px 0; }
+    .progress-fill { height: 100%; background: var(--green); }
+  </style>
+</head>
+<body>
+<header>
+  <div class="nav-wrap">
+    <a class="brand" href="/">
+      <span class="brand-badge">H</span>
+      <span>Hasharchi</span>
+    </a>
+    <nav>
+      <a href="/">Hasharlar</a>
+      <a href="/news">Yangiliklar</a>
+      <a href="/plans">Planlar</a>
+      <a href="/documents">Hujjatlar &amp; Jadvallar</a>
+      {% if user and user.role in ['organizer', 'admin'] %}
+        <a href="/organizer">Boshqaruv</a>
+      {% endif %}
+      {% if user %}
+        <a href="/profile">Profil ({{ user.full_name.split(' ')[0] }})</a>
+        <form method="post" action="/auth/logout" style="display:inline;margin:0;">
+          <button class="btn btn-outline btn-sm" type="submit">Chiqish</button>
+        </form>
+      {% else %}
+        <a class="btn btn-sm" href="/auth">Kirish / Telegram</a>
+      {% endif %}
+    </nav>
+  </div>
+</header>
+
+<main class="container">
+  {% if msg %}
+    <div class="alert alert-ok">{{ msg }}</div>
+  {% endif %}
+  {% if err %}
+    <div class="alert alert-err">{{ err }}</div>
+  {% endif %}
+  {% block content %}{% endblock %}
+</main>
+
+<footer>
+  Hasharchi © 2026 — Ko'ngillilar va tadbirlarni muvofiqlashtirish platformasi · Telegram bot: <strong>@{{ bot_username }}</strong>
+</footer>
+</body>
+</html>

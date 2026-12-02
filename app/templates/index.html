@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block title %}Bosh sahifa{% endblock %}
+{% block content %}
+<section class="hero">
+  <div>
+    <h1>Yaxshi ishni birga qilamiz</h1>
+    <p>Mahalla va universitet hasharlarini toping, qulay smenaga yoziling, Telegram bot orqali xabarnoma oling va QR-kod bilan ishlagan soatlaringizni qayd eting.</p>
+  </div>
+  <div class="stats-row">
+    <div class="stat-pill"><strong>{{ stats.events }}</strong><span>Faol hasharlar</span></div>
+    <div class="stat-pill"><strong>{{ stats.volunteers }}</strong><span>Ko'ngillilar</span></div>
+    <div class="stat-pill"><strong>{{ stats.hours }}</strong><span>Jami soat</span></div>
+  </div>
+</section>
+
+<section class="card" style="margin-bottom:20px;">
+  <form method="get" action="/" style="display:grid;grid-template-columns:2fr 1fr 1fr auto;gap:12px;align-items:end;">
+    <div>
+      <label>Qidiruv (nom, manzil, tavsif)</label>
+      <input type="text" name="q" value="{{ q }}" placeholder="Masalan: Bo'rijar, kitob, ko'chat..." style="margin-bottom:0;">
+    </div>
+    <div>
+      <label>Hudud</label>
+      <select name="district" style="margin-bottom:0;">
+        <option value="">Barcha hududlar</option>
+        {% for d in ['Chilonzor', 'Yunusobod', "Mirzo Ulug'bek", 'Yakkasaroy', 'Shayxontohur'] %}
+          <option value="{{ d }}" {% if district == d %}selected{% endif %}>{{ d }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
+      <label>Toifa</label>
+      <select name="category" style="margin-bottom:0;">
+        <option value="">Barcha toifalar</option>
+        {% for c in ['Ekologiya', "Ta'lim", 'Ijtimoiy', 'Umumiy'] %}
+          <option value="{{ c }}" {% if category == c %}selected{% endif %}>{{ c }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <button class="btn" type="submit">Filtrlash</button>
+  </form>
+</section>
+
+<h2 style="color:var(--green-dark);">Yaqin tadbirlar va hasharlar</h2>
+<div class="grid" style="margin-bottom:28px;">
+  {% for ev in events %}
+  <article class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+      <span class="badge">{{ ev.category }}</span>
+      <span class="meta">📅 {{ ev.event_date }}</span>
+    </div>
+    <h3 style="margin-bottom:6px;">{{ ev.title }}</h3>
+    <p class="meta">📍 {{ ev.district }} · {{ ev.address }}</p>
+    <p class="meta">👤 Tashkilotchi: {{ ev.organizer_name }}</p>
+    <p style="font-size:14px;">{{ ev.description[:130] }}{% if ev.description|length > 130 %}...{% endif %}</p>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;">
+      <span class="badge {% if ev.free_slots == 0 %}badge-warn{% endif %}">
+        Bo'sh joy: {{ ev.free_slots }} / {{ ev.total_capacity }}
+      </span>
+      <a class="btn btn-sm" href="/events/{{ ev.id }}">Tafsilotlar va yozilish</a>
+    </div>
+  </article>
+  {% else %}
+  <div class="card"><p>Tanlangan filtr bo'yicha tadbirlar topilmadi.</p></div>
+  {% endfor %}
+</div>
+
+<h2 style="color:var(--green-dark);">So'nggi yangiliklar</h2>
+<div class="grid">
+  {% for item in news_items %}
+  <div class="card">
+    <span class="badge">{{ item.category }}</span>
+    <h3 style="margin-top:8px;">{{ item.title }}</h3>
+    <p style="font-size:14px;">{{ item.summary }}</p>
+    <a href="/news" style="font-size:13px;font-weight:600;">Barcha yangiliklar →</a>
+  </div>
+  {% endfor %}
+</div>
+{% endblock %}

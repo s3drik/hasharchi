@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% block title %}Hujjatlar va Jadvallar{% endblock %}
+{% block content %}
+<h1 style="color:var(--green-dark);margin-top:0;">Hujjatlar bilan ishlash, Jadvallar, Import va Eksport</h1>
+
+<div class="grid-2" style="margin-bottom:20px;">
+  <div class="card">
+    <h2>Jadvallarni eksport qilish (Factory Method)</h2>
+    <p class="meta">Barcha jadvallarni Excel (.xlsx), CSV, JSON va rasmiy PDF formatlarda yuklab oling:</p>
+    <table>
+      <thead>
+        <tr><th>Jadval</th><th>Formatlar</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Tadbirlar jadvali</strong></td>
+          <td>
+            <a class="btn btn-sm" href="/export/events/xlsx">Excel (.xlsx)</a>
+            <a class="btn btn-outline btn-sm" href="/export/events/csv">CSV</a>
+            <a class="btn btn-outline btn-sm" href="/export/events/json">JSON</a>
+            <a class="btn btn-accent btn-sm" href="/export/events/pdf">PDF</a>
+          </td>
+        </tr>
+        <tr>
+          <td><strong>Davomat va soatlar</strong></td>
+          <td>
+            <a class="btn btn-sm" href="/export/attendance/xlsx">Excel (.xlsx)</a>
+            <a class="btn btn-outline btn-sm" href="/export/attendance/csv">CSV</a>
+            <a class="btn btn-outline btn-sm" href="/export/attendance/json">JSON</a>
+            <a class="btn btn-accent btn-sm" href="/export/attendance/pdf">PDF</a>
+          </td>
+        </tr>
+        <tr>
+          <td><strong>Ko'ngillilar ro'yxati</strong></td>
+          <td>
+            <a class="btn btn-sm" href="/export/volunteers/xlsx">Excel (.xlsx)</a>
+            <a class="btn btn-outline btn-sm" href="/export/volunteers/csv">CSV</a>
+            <a class="btn btn-outline btn-sm" href="/export/volunteers/json">JSON</a>
+            <a class="btn btn-accent btn-sm" href="/export/volunteers/pdf">PDF</a>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Fayldan import qilish (.xlsx, .csv, .json)</h2>
+    <p class="meta">Ustunlar (tadbirlar uchun): <code>title, category, district, address, event_date, description, capacity</code></p>
+    {% if user and user.role in ['organizer', 'admin'] %}
+    <form method="post" action="/import" enctype="multipart/form-data">
+      <label>Hujjat nomi</label>
+      <input type="text" name="doc_title" placeholder="Masalan: Dekabr tadbirlari jadvali">
+      <label>Qayerga import qilinsin?</label>
+      <select name="target">
+        <option value="events">Tadbirlar jadvaliga</option>
+        <option value="plans">Planlar jadvaliga</option>
+      </select>
+      <label>Fayl tanlang (.xlsx, .csv, .json)</label>
+      <input type="file" name="file" accept=".xlsx,.csv,.json" required>
+      <button class="btn" type="submit">Import qilish va saqlash</button>
+    </form>
+    {% else %}
+      <p class="meta">Import qilish uchun tashkilotchi yoki admin sifatida <a href="/auth">tizimga kiring</a>.</p>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card" style="margin-bottom:20px;">
+  <h2>Tadbirlar jadvali (Jonli ko'rinish)</h2>
+  <table>
+    <thead>
+      <tr><th>ID</th><th>Nomi</th><th>Hudud</th><th>Sana</th><th>Toifa</th><th>Sig'im / Band</th><th>Holat</th></tr>
+    </thead>
+    <tbody>
+      {% for ev in events %}
+      <tr>
+        <td>#{{ ev.id }}</td>
+        <td><a href="/events/{{ ev.id }}">{{ ev.title }}</a></td>
+        <td>{{ ev.district }}</td>
+        <td>{{ ev.event_date }}</td>
+        <td>{{ ev.category }}</td>
+        <td>{{ ev.taken_slots }} / {{ ev.total_capacity }}</td>
+        <td><span class="badge">{{ ev.status }}</span></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>Yuklangan hujjatlar arxivi</h2>
+  <table>
+    <thead>
+      <tr><th>Sarlavha</th><th>Fayl</th><th>Format</th><th>Tur</th><th>Import qator</th><th>Yuklagan</th><th>Sana</th></tr>
+    </thead>
+    <tbody>
+      {% for d in documents %}
+      <tr>
+        <td>{{ d.title }}</td>
+        <td>{{ d.file_name }}</td>
+        <td><span class="badge">{{ d.format }}</span></td>
+        <td>{{ d.doc_type }}</td>
+        <td>{{ d.row_count }}</td>
+        <td>{{ d.uploader_name }}</td>
+        <td>{{ d.created_at[:16] }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="7" class="meta">Hozircha yuklangan hujjatlar yo'q.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

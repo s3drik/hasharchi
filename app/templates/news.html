@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}Yangiliklar{% endblock %}
+{% block content %}
+<h1 style="color:var(--green-dark);margin-top:0;">Yangiliklar va yaqin tadbirlar e'lonlari</h1>
+
+<div class="grid-2" style="align-items:start;">
+  <div>
+    {% for item in news_items %}
+    <article class="card" style="margin-bottom:14px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <span class="badge">{{ item.category }}</span>
+        <span class="meta">{{ item.published_at[:10] }} · {{ item.author_name }}</span>
+      </div>
+      <h3 style="margin:8px 0 6px;">{{ item.title }}</h3>
+      <p style="font-weight:600;margin-bottom:6px;">{{ item.summary }}</p>
+      <p style="font-size:14px;">{{ item.body }}</p>
+      {% if item.event_id %}
+        <a class="btn btn-outline btn-sm" href="/events/{{ item.event_id }}">Tadbirga o'tish: {{ item.event_title }}</a>
+      {% endif %}
+    </article>
+    {% endfor %}
+  </div>
+
+  <div class="card">
+    <h2>Yangilik qo'shish</h2>
+    {% if user and user.role in ['organizer', 'admin'] %}
+    <form method="post" action="/news/create">
+      <label>Sarlavha</label>
+      <input type="text" name="title" required>
+      <label>Toifa</label>
+      <select name="category">
+        <option value="E'lon">E'lon</option>
+        <option value="Yangilik">Yangilik</option>
+        <option value="Hisobot">Hisobot</option>
+      </select>
+      <label>Bog'liq tadbir (ixtiyoriy)</label>
+      <select name="event_id">
+        <option value="">Tanlanmagan</option>
+        {% for ev in events %}
+          <option value="{{ ev.id }}">{{ ev.title }} ({{ ev.event_date }})</option>
+        {% endfor %}
+      </select>
+      <label>Qisqa mazmun</label>
+      <input type="text" name="summary" required>
+      <label>Batafsil matn</label>
+      <textarea name="body" rows="4"></textarea>
+      <button class="btn" type="submit">Nashr qilish va Telegramga yuborish</button>
+    </form>
+    {% else %}
+      <p class="meta">Yangilik nashr qilish uchun tashkilotchi yoki administrator bo'lib tizimga kiring.</p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
