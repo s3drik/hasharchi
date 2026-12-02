@@ -1,0 +1,1 @@
+"""Hasharchi platformasi paketi."""
