@@ -1,0 +1,15 @@
+
+    digraph Layers {
+        rankdir=TB;
+        fontname="DejaVu Sans";
+        node [shape=box, style="rounded,filled", fontname="DejaVu Sans", fontsize=10];
+        edge [color="#176B4D", penwidth=1.5];
+
+        L1 [label="1. TAQDIMOT QATLAMI (Presentation Layer)\n• FastAPI + Jinja2 HTML/CSS (Bosh sahifa, Yangiliklar, Planlar, Hujjatlar, QR)\n• Telegram Bot API (app/bot.py — OTP, /events, /my, /hours, /news, /plans)", fillcolor="#E7F2EC", color="#176B4D", width=7.5];
+        L2 [label="2. BIZNES MANTIQ VA PATTERNLAR QATLAMI (Service & Patterns Layer)\n• app/services.py (Auth, Smena/Rol sig'imi, Vaqt to'qnashuvi, Waitlist, QR davomat)\n• app/patterns.py (Observer EventBus, Strategy TelegramSender, Factory Import/Export)\n• app/security.py (PBKDF2-SHA256, HMAC Token/QR, Lockout, CSV Formula Guard)", fillcolor="#FFFFFF", color="#176B4D", width=7.5];
+        L3 [label="3. MA'LUMOTLAR VA SAQLASH QATLAMI (Data & Persistence Layer)\n• app/database.py (SQLite: users, events, shifts, roles, applications, news, plans, documents, outbox)\n• Lokal fayllar ombori (uploads/ — import qilingan Excel, CSV, JSON hujjatlar)", fillcolor="#FEF3C7", color="#B45309", width=7.5];
+
+        L1 -> L2 [label=" HTTP/Webhook so'rovlar"];
+        L2 -> L3 [label=" SQL tranzaksiyalar & fayl oqimi"];
+    }
+    

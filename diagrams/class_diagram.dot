@@ -1,0 +1,30 @@
+
+    digraph ClassDiagram {
+        rankdir=TB;
+        fontname="DejaVu Sans";
+        node [shape=record, fontname="DejaVu Sans", fontsize=9, style=filled, fillcolor="#FFFFFF", color="#176B4D"];
+        edge [fontname="DejaVu Sans", fontsize=8, color="#1F2937"];
+
+        User [label="{User|- id: int\l- full_name: str\l- phone: str\l- password_hash: str\l- role: str\l- telegram_chat_id: str\l- is_verified: bool\l|+ register()\l+ verify_otp()\l+ authenticate()\l}"];
+        Event [label="{Event|- id: int\l- title: str\l- category: str\l- district: str\l- event_date: str\l- status: str\l|+ create()\l+ cancel()\l+ list_filtered()\l}"];
+        Shift [label="{Shift|- id: int\l- event_id: int\l- title: str\l- start_time: str\l- end_time: str\l|+ overlaps_with()\l}"];
+        Role [label="{Role|- id: int\l- shift_id: int\l- name: str\l- capacity: int\l|+ free_slots()\l}"];
+        Application [label="{Application|- id: int\l- status: str\l- qr_token: str\l- check_in_at: str\l- check_out_at: str\l- worked_hours: float\l|+ apply()\l+ review()\l+ scan_qr()\l}"];
+        Plan [label="{Plan|- id: int\l- title: str\l- plan_date: str\l- checklist_json: str\l- status: str\l|+ toggle_task()\l}"];
+        News [label="{News|- id: int\l- title: str\l- summary: str\l- category: str\l|+ publish()\l}"];
+        Document [label="{Document|- id: int\l- title: str\l- file_name: str\l- format: str\l- row_count: int\l|+ import_data()\l+ export_data()\l}"];
+        EventBus [fillcolor="#E7F2EC", label="{\<\<Observer\>\>\nEventBus|- observers: list\l|+ subscribe()\l+ notify()\l}"];
+        ExporterFactory [fillcolor="#FEF3C7", color="#B45309", label="{\<\<Factory Method\>\>\nExporterFactory||+ create(fmt): DataExporter\l}"];
+
+        User -> Event [label="1..* yaratadi", dir=forward];
+        Event -> Shift [label="1..* iborat", arrowhead=diamond];
+        Shift -> Role [label="1..* o'z ichiga oladi", arrowhead=diamond];
+        User -> Application [label="1..* topshiradi"];
+        Role -> Application [label="1..* qabul qiladi"];
+        Event -> Plan [label="0..* reja", style=dashed];
+        Event -> News [label="0..* e'lon", style=dashed];
+        User -> Document [label="0..* yuklaydi"];
+        Application -> EventBus [label="xabar beradi", style=dashed];
+        Document -> ExporterFactory [label="foydalanadi", style=dashed];
+    }
+    
