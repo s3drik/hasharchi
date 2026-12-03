@@ -578,7 +578,7 @@ def build() -> None:
     add_p(doc, "Haqiqiy yuz bergan muammo tahlili: Arxitektura yangilanib users jadvaliga organizer_status ustuni qo‘shilganda, avvalgi ishga tushirishdan qolgan hasharchi.db fayli bilan «no such column: organizer_status» xatosi yuz berdi. Baza yangi sxema bo‘yicha qayta yaratildi va kelgusida Alembic migratsiyalari joriy etilishi rejalashtirildi.")
     add_p(doc, "Foydalanuvchilardan 3 ta fikr: (1) Volontyor: «Minimal ro‘yxatdan o‘tish va public portfolio + PDF sertifikat juda professional chiqqan»; (2) Tashkilotchi: «Har bir tadbir alohida portal bo‘lib, bo‘limlar (Oshxona, Registration) va maxsus link berishi IOI formatiga juda mos»; (3) Admin: «.env dan kirib tashkilotchi hujjatini tekshirish va tadbirlarni tasdiqlash tartibi aniq».")
     add_p(doc, "1 yillik rivojlantirish rejasi: (1) PostgreSQL + Alembic migratsiyalariga o‘tish; (2) Brauzer kamerasidan jonli QR skaner; (3) Volontyorlar uchun ko‘p tilli (UZ/EN/RU) interfeys; (4) Har bo‘lim bo‘yicha smena grafigi taqvimi; (5) CI/CD va Docker.")
-    add_p(doc, "Ishlaydigan dastur manzili: /home/s3drik/Work/hasharchi (.venv/bin/uvicorn app.web:app --reload, Telegram bot: .venv/bin/python -m app.bot).")
+    add_p(doc, "Ishlaydigan dastur havolasi (GitHub): https://github.com/s3drik/hasharchi\nIshga tushirish: .venv/bin/uvicorn app.web:app --reload (Telegram bot .env dagi token bilan avtomatik ishga tushadi).")
 
     # XULOSA
     add_heading_uz(doc, "XULOSA", level=1, page_break_before=True)
