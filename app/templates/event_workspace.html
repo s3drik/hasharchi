@@ -76,7 +76,7 @@
     <h3>Yangi bo‘lim qo‘shish</h3>
     <form method="post" action="/events/{{ event.id }}/departments/create">
       <div style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:8px;">
-        <input type="text" name="name" placeholder="Masalan: Oshxona" required>
+        <input type="text" name="name" placeholder="Bo‘lim nomi" required>
         <input type="text" name="location" placeholder="Xona / Hudud">
         <input type="number" name="capacity" value="10" min="1">
       </div>
@@ -228,7 +228,7 @@
     <h2 style="margin-top:0;">Reja bandi qo‘shish</h2>
     <form method="post" action="/events/{{ event.id }}/plans/add">
       <label>Vazifa</label><input type="text" name="title" required>
-      <label>Bo‘lim</label><input type="text" name="dept_name" value="Umumiy">
+      <label>Bo‘lim</label><input type="text" name="dept_name">
       <label>Muddat</label><input type="date" name="due_date">
       <button class="btn" type="submit">Qo‘shish</button>
     </form>
@@ -292,7 +292,7 @@
     <h2 style="margin-top:0;">Excel / CSV / JSON dan import</h2>
     <p class="meta">Bo‘limlar uchun: <code>name, location, capacity, description</code> · Planlar uchun: <code>title, due_date, department</code></p>
     <form method="post" action="/events/{{ event.id }}/import" enctype="multipart/form-data">
-      <label>Nomi</label><input type="text" name="doc_title" placeholder="Masalan: Bo‘limlar ro‘yxati">
+      <label>Nomi</label><input type="text" name="doc_title">
       <label>Turi</label>
       <select name="target">
         <option value="departments">Bo‘limlar jadvali</option>
@@ -343,7 +343,7 @@
         <td>
           <form method="post" action="/events/{{ event.id }}/certificates/issue" style="display:grid;grid-template-columns:1.5fr 70px 2fr auto;gap:6px;margin:0;align-items:center;">
             <input type="hidden" name="volunteer_id" value="{{ m.user_id }}">
-            <input type="text" name="title" value="Faol ko‘ngillilik sertifikati" style="margin:0;">
+            <input type="text" name="title" placeholder="Sertifikat nomi" style="margin:0;">
             <input type="number" name="rating" value="{{ m.rating or 5 }}" min="1" max="5" style="margin:0;">
             <input type="text" name="review_text" value="{{ m.review_text or '' }}" placeholder="Qisqa izoh / review" style="margin:0;">
             <button class="btn btn-sm" type="submit">Yuborish</button>

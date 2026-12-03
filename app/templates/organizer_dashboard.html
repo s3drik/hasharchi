@@ -21,10 +21,10 @@
     {% if user.organizer_status == 'approved' or user.role == 'admin' %}
     <form method="post" action="/organizer/events/create">
       <label>Tadbir nomi</label>
-      <input type="text" name="title" placeholder="Masalan: IOI 2026 Volontyorlar dasturi" required>
+      <input type="text" name="title" required>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
-        <div><label>Yo‘nalish</label><input type="text" name="category" value="Xalqaro tadbir"></div>
-        <div><label>Shahar</label><input type="text" name="city" value="Toshkent"></div>
+        <div><label>Yo‘nalish</label><input type="text" name="category" required></div>
+        <div><label>Shahar</label><input type="text" name="city" required></div>
       </div>
       <label>Manzil</label>
       <input type="text" name="address" required>

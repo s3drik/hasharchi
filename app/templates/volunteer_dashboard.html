@@ -51,14 +51,14 @@
       <input type="text" name="full_name" value="{{ volunteer.full_name }}" required>
       <label>Shahar / Tuman</label>
       <input type="text" name="district" value="{{ volunteer.district }}">
-      <label>Tillar (masalan: O‘zbek, Ingliz C1, Rus)</label>
+      <label>Tillar</label>
       <input type="text" name="languages" value="{{ volunteer.languages }}">
       <label>Ko‘nikmalar</label>
-      <input type="text" name="skills" value="{{ volunteer.skills }}" placeholder="Registration, tarjima, IT yordam...">
+      <input type="text" name="skills" value="{{ volunteer.skills }}">
       <label>O‘zingiz haqingizda (Bio)</label>
       <textarea name="bio" rows="3">{{ volunteer.bio }}</textarea>
-      <label>Avvalgi tadbirlardan sertifikatlar (matn / ro‘yxat)</label>
-      <textarea name="external_certificates" rows="2" placeholder="IOI 2026 Volunteer, Youth Forum...">{{ volunteer.external_certificates }}</textarea>
+      <label>Avvalgi tadbirlardan sertifikatlar</label>
+      <textarea name="external_certificates" rows="2">{{ volunteer.external_certificates }}</textarea>
       <label style="display:flex;align-items:center;gap:8px;margin-bottom:14px;">
         <input type="checkbox" name="is_public_profile" value="1" {% if volunteer.is_public_profile %}checked{% endif %} style="width:auto;margin:0;">
         Ommaviy volontyor sahifam barchaga ko‘rinsin
