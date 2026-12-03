@@ -33,9 +33,11 @@ from app.services import (
     lead_tick_attendance,
     register_organizer,
     register_volunteer,
+    send_event_message,
     toggle_event_plan,
     toggle_event_qr,
     toggle_event_visibility,
+    update_event_welcome_message,
     list_public_events,
     verify_otp,
     volunteer_qr_checkin,
@@ -288,3 +290,46 @@ def test_event_public_and_private_visibility(env_db: Path):
         # Asoschi tadbirni ochiq qilsa ommaviy ro'yxatga chiqadi
         toggle_event_visibility(conn, priv["id"], admin, True)
         assert priv["id"] in [e["id"] for e in list_public_events(conn)]
+
+
+def test_welcome_message_and_department_broadcast_permissions(env_db: Path):
+    with db_session(env_db) as conn:
+        admin = authenticate_user(conn, "+998901000001", "AdminStrong!2026")
+        ev = create_event(
+            conn, admin, "Broadcast Event", "Forum", "Toshkent", "Zal", "2026-11-10", "2026-11-12", "D",
+            welcome_message="Assalomu alaykum! 08:30 da B-eshikda yig'ilamiz.",
+        )
+        lead_a = _make_verified_volunteer(conn, "Lead A", "+998909000001")
+        vol_a = _make_verified_volunteer(conn, "Vol A", "+998909000002")
+        vol_b = _make_verified_volunteer(conn, "Vol B", "+998909000003")
+
+        join_by_invite_code(conn, ev["invite_code"], lead_a["id"])
+        join_by_invite_code(conn, ev["invite_code"], vol_a["id"])
+        join_by_invite_code(conn, ev["invite_code"], vol_b["id"])
+
+        # Qabul qilinganda default welcome_message outboxga tushganini tekshirish
+        outbox_msgs = [r["message"] for r in conn.execute("SELECT message FROM notification_outbox WHERE user_id = ?", (vol_a["id"],)).fetchall()]
+        assert any("08:30 da B-eshikda yig'ilamiz" in m for m in outbox_msgs)
+
+        dept_a = create_department(conn, ev["id"], admin, "Registration", "Kirish", 10)
+        dept_b = create_department(conn, ev["id"], admin, "Oshxona", "B-zal", 10)
+        assign_member_to_department(conn, ev["id"], admin, lead_a["id"], dept_a, "Lead", make_lead=True)
+        assign_member_to_department(conn, ev["id"], admin, vol_a["id"], dept_a, "Volontyor")
+        assign_member_to_department(conn, ev["id"], admin, vol_b["id"], dept_b, "Volontyor")
+
+        # Lead A faqat o'z bo'limiga yubora oladi
+        res_lead = send_event_message(conn, ev["id"], lead_a, "10 daqiqadan keyin brifing!", department_id=dept_a)
+        assert res_lead["recipient_count"] == 2
+
+        # Lead A boshqa bo'limga yoki butun tadbirga yubora olmaydi
+        with pytest.raises(PermissionDeniedError):
+            send_event_message(conn, ev["id"], lead_a, "Begona bo'lim", department_id=dept_b)
+        with pytest.raises(PermissionDeniedError):
+            send_event_message(conn, ev["id"], lead_a, "Butun tadbir", department_id=None)
+
+        # Tadbir asoschisi butun tadbirga yubora oladi
+        res_all = send_event_message(conn, ev["id"], admin, "Barchaga rahmat!", department_id=None)
+        assert res_all["recipient_count"] == 3
+
+        update_event_welcome_message(conn, ev["id"], admin, "Yangilangan xabar")
+        assert conn.execute("SELECT welcome_message FROM events WHERE id = ?", (ev["id"],)).fetchone()["welcome_message"] == "Yangilangan xabar"

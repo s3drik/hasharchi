@@ -39,8 +39,9 @@ def handle_telegram_update(conn: sqlite3.Connection, update: dict[str, Any]) -> 
 
     if contact and contact.get("phone_number"):
         raw_phone = str(contact["phone_number"])
+        tg_username = str((msg.get("from") or {}).get("username") or "").strip().lstrip("@")
         try:
-            linked = link_telegram_by_phone(conn, raw_phone, chat_id)
+            linked = link_telegram_by_phone(conn, raw_phone, chat_id, telegram_username=tg_username)
         except ValueError as exc:
             return {"chat_id": chat_id, "reply": f"Raqam formati noto'g'ri: {exc}", "keyboard": MAIN_KEYBOARD}
         if not linked:

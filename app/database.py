@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS users (
     is_blocked INTEGER NOT NULL DEFAULT 0,
     organizer_status TEXT NOT NULL DEFAULT 'none',
     telegram_chat_id TEXT NOT NULL DEFAULT '',
+    telegram_username TEXT NOT NULL DEFAULT '',
     failed_attempts INTEGER NOT NULL DEFAULT 0,
     locked_until TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
@@ -62,6 +63,7 @@ CREATE TABLE IF NOT EXISTS events (
     admin_note TEXT NOT NULL DEFAULT '',
     invite_code TEXT NOT NULL UNIQUE,
     is_public INTEGER NOT NULL DEFAULT 1,
+    welcome_message TEXT NOT NULL DEFAULT '',
     qr_enabled INTEGER NOT NULL DEFAULT 0,
     qr_secret_token TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'active',
@@ -112,6 +114,15 @@ CREATE TABLE IF NOT EXISTS event_plans (
     department_name TEXT NOT NULL DEFAULT 'Umumiy',
     is_done INTEGER NOT NULL DEFAULT 0,
     created_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS event_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    department_id INTEGER REFERENCES departments(id) ON DELETE CASCADE,
+    sender_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    body TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
 
@@ -194,9 +205,14 @@ def init_db(db_path: Path | None = None) -> None:
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
     with db_session(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
-        cols = {row["name"] for row in conn.execute("PRAGMA table_info(events)").fetchall()}
-        if "is_public" not in cols:
+        ev_cols = {row["name"] for row in conn.execute("PRAGMA table_info(events)").fetchall()}
+        if "is_public" not in ev_cols:
             conn.execute("ALTER TABLE events ADD COLUMN is_public INTEGER NOT NULL DEFAULT 1")
+        if "welcome_message" not in ev_cols:
+            conn.execute("ALTER TABLE events ADD COLUMN welcome_message TEXT NOT NULL DEFAULT ''")
+        u_cols = {row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+        if "telegram_username" not in u_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN telegram_username TEXT NOT NULL DEFAULT ''")
         _ensure_root_admin(conn)
 
 

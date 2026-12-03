@@ -41,9 +41,11 @@ from app.services import (
     list_public_events,
     register_organizer,
     register_volunteer,
+    send_event_message,
     toggle_event_plan,
     toggle_event_qr,
     toggle_event_visibility,
+    update_event_welcome_message,
     verify_otp,
     volunteer_qr_checkin,
 )
@@ -374,6 +376,7 @@ def organizer_create_event(
     start_date: str = Form(...),
     end_date: str = Form(""),
     description: str = Form(""),
+    welcome_message: str = Form(""),
     qr_enabled: str = Form(""),
     is_public: str = Form(""),
 ):
@@ -384,7 +387,7 @@ def organizer_create_event(
         try:
             res = create_event(
                 conn, user, title, category, city, address, start_date, end_date, description,
-                qr_enabled=(qr_enabled == "1"), is_public=(is_public == "1"),
+                qr_enabled=(qr_enabled == "1"), is_public=(is_public == "1"), welcome_message=welcome_message,
             )
             msg = (
                 "Tadbir yaratildi va faollashdi!"
@@ -437,8 +440,11 @@ def event_workspace_page(request: Request, event_id: int, tab: str = "overview",
         if user:
             enr = conn.execute(
                 """
-                SELECT en.*, d.name AS dept_name, d.lead_user_id
-                FROM enrollments en LEFT JOIN departments d ON d.id = en.department_id
+                SELECT en.*, d.name AS dept_name, d.lead_user_id,
+                       lu.full_name AS lead_name, lu.phone AS lead_phone, lu.telegram_username AS lead_tg
+                FROM enrollments en
+                LEFT JOIN departments d ON d.id = en.department_id
+                LEFT JOIN users lu ON lu.id = d.lead_user_id
                 WHERE en.event_id = ? AND en.user_id = ?
                 """,
                 (event_id, user["id"]),
@@ -452,7 +458,7 @@ def event_workspace_page(request: Request, event_id: int, tab: str = "overview",
             dict(d)
             for d in conn.execute(
                 """
-                SELECT d.*, u.full_name AS lead_name,
+                SELECT d.*, u.full_name AS lead_name, u.phone AS lead_phone, u.telegram_username AS lead_tg,
                        (SELECT COUNT(*) FROM enrollments e WHERE e.department_id = d.id) AS member_count
                 FROM departments d LEFT JOIN users u ON u.id = d.lead_user_id
                 WHERE d.event_id = ? ORDER BY d.id
@@ -497,6 +503,38 @@ def event_workspace_page(request: Request, event_id: int, tab: str = "overview",
 
         lead_dept_ids = {d["id"] for d in departments if user and d["lead_user_id"] == user["id"]}
 
+        if founder:
+            messages = [
+                dict(m)
+                for m in conn.execute(
+                    """
+                    SELECT m.*, u.full_name AS sender_name, COALESCE(d.name, 'Barcha bo''limlar') AS dept_name
+                    FROM event_messages m
+                    JOIN users u ON u.id = m.sender_id
+                    LEFT JOIN departments d ON d.id = m.department_id
+                    WHERE m.event_id = ? ORDER BY m.id DESC
+                    """,
+                    (event_id,),
+                ).fetchall()
+            ]
+        elif my_enrollment:
+            messages = [
+                dict(m)
+                for m in conn.execute(
+                    """
+                    SELECT m.*, u.full_name AS sender_name, COALESCE(d.name, 'Barcha bo''limlar') AS dept_name
+                    FROM event_messages m
+                    JOIN users u ON u.id = m.sender_id
+                    LEFT JOIN departments d ON d.id = m.department_id
+                    WHERE m.event_id = ? AND (m.department_id IS NULL OR m.department_id = ?)
+                    ORDER BY m.id DESC
+                    """,
+                    (event_id, my_enrollment["department_id"]),
+                ).fetchall()
+            ]
+        else:
+            messages = []
+
     return templates.TemplateResponse(
         request,
         "event_workspace.html",
@@ -513,6 +551,7 @@ def event_workspace_page(request: Request, event_id: int, tab: str = "overview",
             plans=plans,
             docs=docs,
             my_cert=my_cert,
+            messages=messages,
             selected_date=selected_date,
             dept_filter=dept_filter,
             lead_dept_ids=lead_dept_ids,
@@ -598,6 +637,41 @@ def event_toggle_visibility(request: Request, event_id: int, is_public: str = Fo
             return _redirect(f"/events/{event_id}", msg=f"Tadbir holati: {label}.")
         except PermissionDeniedError as exc:
             return _redirect(f"/events/{event_id}", err=str(exc))
+
+
+@app.post("/events/{event_id}/welcome-message")
+def event_save_welcome_message(request: Request, event_id: int, welcome_message: str = Form("")):
+    user = _current_user(request)
+    if not user:
+        return _redirect("/login")
+    with db_session() as conn:
+        try:
+            update_event_welcome_message(conn, event_id, user, welcome_message)
+            return _redirect(f"/events/{event_id}?tab=overview", msg="Avtomatik kutib olish xabari saqlandi.")
+        except PermissionDeniedError as exc:
+            return _redirect(f"/events/{event_id}?tab=overview", err=str(exc))
+
+
+@app.post("/events/{event_id}/messages/send")
+def event_send_message_action(
+    request: Request,
+    event_id: int,
+    body: str = Form(...),
+    department_id: str = Form(""),
+):
+    user = _current_user(request)
+    if not user:
+        return _redirect("/login")
+    did = int(department_id) if department_id.strip().isdigit() else None
+    with db_session() as conn:
+        try:
+            res = send_event_message(conn, event_id, user, body, department_id=did)
+            return _redirect(
+                f"/events/{event_id}?tab=messages",
+                msg=f"Xabar '{res['department_name']}' uchun yuborildi ({res['recipient_count']} volontyor).",
+            )
+        except (BusinessError, PermissionDeniedError) as exc:
+            return _redirect(f"/events/{event_id}?tab=messages", err=str(exc))
 
 
 @app.get("/events/{event_id}/qr.png")

@@ -40,7 +40,7 @@
   </div>
 
   <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">
-    {% for tkey, tlabel in [('overview','Umumiy'), ('departments','Bo‘limlar va Rollar'), ('attendance','Davomat'), ('plans','Planlar'), ('tables','Jadvallar va Import/Eksport'), ('certificates','Sertifikatlar')] %}
+    {% for tkey, tlabel in [('overview','Umumiy'), ('departments','Bo‘limlar va Rollar'), ('messages','Xabarlar (Telegram)'), ('attendance','Davomat'), ('plans','Planlar'), ('tables','Jadvallar va Import/Eksport'), ('certificates','Sertifikatlar')] %}
       <a href="/events/{{ event.id }}?tab={{ tkey }}"
          class="btn btn-sm {% if tab != tkey %}btn-outline{% endif %}">{{ tlabel }}</a>
     {% endfor %}
@@ -53,12 +53,27 @@
     <h2 style="margin-top:0;">Tadbir haqida</h2>
     <p>{{ event.description or "Tavsif kiritilmagan." }}</p>
     <p class="meta">Bo‘limlar soni: <strong>{{ departments|length }}</strong> · Biriktirilgan volontyorlar: <strong>{{ members|length }}</strong></p>
+    {% if founder %}
+    <hr style="border:none;border-top:1px solid var(--border);margin:14px 0;">
+    <form method="post" action="/events/{{ event.id }}/welcome-message" style="margin:0;">
+      <label>Qabul qilinganda volontyorga avtomatik boradigan Telegram xabari</label>
+      <textarea name="welcome_message" rows="3">{{ event.welcome_message }}</textarea>
+      <button class="btn btn-sm" type="submit">Avto-xabarni saqlash</button>
+    </form>
+    {% endif %}
   </div>
   <div class="card">
     <h2 style="margin-top:0;">Mening holatim</h2>
     {% if my_enrollment %}
       <p>Bo‘lim: <strong>{{ my_enrollment.dept_name or "Hali biriktirilmagan (Tashkilotchi tayinlaydi)" }}</strong></p>
       <p>Vazifa / Rol: <strong>{{ my_enrollment.assigned_role }}</strong></p>
+      {% if my_enrollment.lead_user_id %}
+        <p>Ish boshqaruvchi:
+          <strong><a href="/volunteers/{{ my_enrollment.lead_user_id }}">{{ my_enrollment.lead_name }}</a></strong>
+          {% if my_enrollment.lead_phone %} · <a href="tel:{{ my_enrollment.lead_phone }}">{{ my_enrollment.lead_phone }}</a>{% endif %}
+          {% if my_enrollment.lead_tg %} · <a href="https://t.me/{{ my_enrollment.lead_tg }}" target="_blank">@{{ my_enrollment.lead_tg }}</a>{% endif %}
+        </p>
+      {% endif %}
       <p>Qo‘shilish usuli: <code>{{ my_enrollment.joined_via }}</code></p>
     {% else %}
       <p class="meta">Tadbir bo‘limlariga biriktirilish uchun «Tadbirga qo‘shilish» tugmasini bosing yoki tashkilotchi bergan maxsus havola orqali kiring.</p>
@@ -77,7 +92,19 @@
         <tr>
           <td><strong>{{ d.name }}</strong><br><span class="meta">{{ d.description }}</span></td>
           <td>{{ d.location or '—' }}</td>
-          <td>{{ d.lead_name or 'Tayinlanmagan' }}</td>
+          <td>
+            {% if d.lead_user_id %}
+              <a href="/volunteers/{{ d.lead_user_id }}"><strong>{{ d.lead_name }}</strong></a>
+              {% if founder or my_enrollment %}
+                <div class="meta">
+                  {% if d.lead_phone %}<a href="tel:{{ d.lead_phone }}">{{ d.lead_phone }}</a>{% endif %}
+                  {% if d.lead_tg %} · <a href="https://t.me/{{ d.lead_tg }}" target="_blank">@{{ d.lead_tg }}</a>{% endif %}
+                </div>
+              {% endif %}
+            {% else %}
+              Tayinlanmagan
+            {% endif %}
+          </td>
           <td>{{ d.member_count }} / {{ d.capacity }}</td>
         </tr>
         {% endfor %}
@@ -135,6 +162,49 @@
       </table>
     {% endif %}
   </div>
+</div>
+
+{% elif tab == 'messages' %}
+<div class="grid-2" style="align-items:start;">
+  <div class="card">
+    <h2 style="margin-top:0;">Tadbir va bo‘lim xabarlari</h2>
+    {% for m in messages %}
+    <div style="padding:10px 0;border-bottom:1px solid var(--border);">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <span class="badge">{{ m.dept_name }}</span>
+        <span class="meta">{{ m.sender_name }} · {{ m.created_at[:16].replace('T', ' ') }}</span>
+      </div>
+      <p style="margin:6px 0 0;white-space:pre-wrap;">{{ m.body }}</p>
+    </div>
+    {% else %}
+      <p class="meta">Hozircha yuborilgan xabarlar yo‘q.</p>
+    {% endfor %}
+  </div>
+
+  {% if founder or lead_dept_ids %}
+  <div class="card">
+    <h2 style="margin-top:0;">Xabar yuborish (Portal + Telegram bot)</h2>
+    <p class="meta">Xabar shu sahifada saqlanadi va tanlangan volontyorlarga Telegram bot orqali avtomatik yuboriladi.</p>
+    <form method="post" action="/events/{{ event.id }}/messages/send">
+      <label>Kimga yuborilsin?</label>
+      <select name="department_id">
+        {% if founder %}
+          <option value="">Barcha bo‘limlar (butun tadbir)</option>
+          {% for d in departments %}
+            <option value="{{ d.id }}">{{ d.name }} bo‘limi</option>
+          {% endfor %}
+        {% else %}
+          {% for d in departments if d.id in lead_dept_ids %}
+            <option value="{{ d.id }}">{{ d.name }} bo‘limi</option>
+          {% endfor %}
+        {% endif %}
+      </select>
+      <label>Xabar matni</label>
+      <textarea name="body" rows="4" required></textarea>
+      <button class="btn" type="submit">Yuborish (Telegram’ga ham)</button>
+    </form>
+  </div>
+  {% endif %}
 </div>
 
 {% elif tab == 'attendance' %}

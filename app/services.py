@@ -213,13 +213,19 @@ def authenticate_user(conn: sqlite3.Connection, raw_phone: str, password: str) -
     return dict(user)
 
 
-def link_telegram_by_phone(conn: sqlite3.Connection, raw_phone: str, chat_id: str) -> dict[str, Any] | None:
-    """Telegram botda kontakt yuborilganda chat_id ni bog'laydi va faol OTP ni qaytaradi."""
+def link_telegram_by_phone(conn: sqlite3.Connection, raw_phone: str, chat_id: str, telegram_username: str = "") -> dict[str, Any] | None:
+    """Telegram botda kontakt yuborilganda chat_id va username ni bog'laydi hamda faol OTP ni qaytaradi."""
     phone = normalize_phone(raw_phone)
     user = conn.execute("SELECT * FROM users WHERE phone = ?", (phone,)).fetchone()
     if not user:
         return None
-    conn.execute("UPDATE users SET telegram_chat_id = ? WHERE id = ?", (str(chat_id), user["id"]))
+    if telegram_username:
+        conn.execute(
+            "UPDATE users SET telegram_chat_id = ?, telegram_username = ? WHERE id = ?",
+            (str(chat_id), telegram_username.strip().lstrip("@"), user["id"]),
+        )
+    else:
+        conn.execute("UPDATE users SET telegram_chat_id = ? WHERE id = ?", (str(chat_id), user["id"]))
     conn.execute(
         "UPDATE notification_outbox SET telegram_chat_id = ? WHERE phone = ? AND telegram_chat_id = ''",
         (str(chat_id), phone),
@@ -366,6 +372,7 @@ def create_event(
     description: str,
     qr_enabled: bool = False,
     is_public: bool = True,
+    welcome_message: str = "",
 ) -> dict[str, Any]:
     """Tasdiqlangan tashkilotchi yoki admin yangi tadbir yaratadi (tadbir admin tasdig'iga tushadi)."""
     if actor["role"] not in ("organizer", "admin"):
@@ -385,14 +392,15 @@ def create_event(
         """
         INSERT INTO events (
             title, category, city, address, start_date, end_date, description,
-            organizer_id, approval_status, invite_code, is_public, qr_enabled, status, created_at
+            organizer_id, approval_status, invite_code, is_public, welcome_message, qr_enabled, status, created_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
         """,
         (
             title.strip(), category.strip() or "Xalqaro tadbir", city.strip() or "Toshkent",
             address.strip(), start_date.strip(), end_dt, description.strip(),
-            actor["id"], approval, invite_code, 1 if is_public else 0, 1 if qr_enabled else 0, utc_now_iso(),
+            actor["id"], approval, invite_code, 1 if is_public else 0, welcome_message.strip(),
+            1 if qr_enabled else 0, utc_now_iso(),
         ),
     )
     event_id = cur.lastrowid
@@ -451,6 +459,82 @@ def toggle_event_visibility(conn: sqlite3.Connection, event_id: int, actor: dict
     conn.execute("UPDATE events SET is_public = ? WHERE id = ?", (1 if is_public else 0, event_id))
 
 
+def update_event_welcome_message(conn: sqlite3.Connection, event_id: int, actor: dict[str, Any], welcome_message: str) -> None:
+    """Tadbirga qabul qilinganda volontyorga avtomatik boradigan kutib olish xabarini saqlaydi."""
+    if not is_event_founder_or_admin(conn, event_id, actor):
+        raise PermissionDeniedError("Faqat tadbir asoschisi kutib olish xabarini o'zgartira oladi.")
+    conn.execute("UPDATE events SET welcome_message = ? WHERE id = ?", (welcome_message.strip(), event_id))
+
+
+def send_event_message(
+    conn: sqlite3.Connection,
+    event_id: int,
+    actor: dict[str, Any],
+    body: str,
+    department_id: int | None = None,
+) -> dict[str, Any]:
+    """Tadbir egasi (barcha yoki tanlangan bo'limga) yoki bo'lim Lead (faqat o'z bo'limiga) xabar yuboradi."""
+    text = (body or "").strip()
+    if not text:
+        raise BusinessError("Xabar matni bo'sh bo'lmasligi kerak.")
+    ev = conn.execute("SELECT title FROM events WHERE id = ?", (event_id,)).fetchone()
+    if not ev:
+        raise BusinessError("Tadbir topilmadi.")
+
+    founder = is_event_founder_or_admin(conn, event_id, actor)
+    dept_name = "Barcha bo'limlar"
+    if department_id is not None:
+        dept = conn.execute("SELECT * FROM departments WHERE id = ? AND event_id = ?", (department_id, event_id)).fetchone()
+        if not dept:
+            raise BusinessError("Bo'lim topilmadi.")
+        if not founder and dept["lead_user_id"] != actor["id"]:
+            raise PermissionDeniedError("Siz faqat o'zingiz boshqaradigan bo'limga xabar yubora olasiz.")
+        dept_name = dept["name"]
+    elif not founder:
+        raise PermissionDeniedError("Butun tadbirga faqat tadbir asoschisi xabar yubora oladi.")
+
+    cur = conn.execute(
+        "INSERT INTO event_messages (event_id, department_id, sender_id, body, created_at) VALUES (?, ?, ?, ?, ?)",
+        (event_id, department_id, actor["id"], text, utc_now_iso()),
+    )
+
+    if department_id is not None:
+        recipients = conn.execute(
+            """
+            SELECT u.id, u.phone, u.telegram_chat_id
+            FROM enrollments en JOIN users u ON u.id = en.user_id
+            WHERE en.event_id = ? AND en.department_id = ?
+            """,
+            (event_id, department_id),
+        ).fetchall()
+    else:
+        recipients = conn.execute(
+            """
+            SELECT u.id, u.phone, u.telegram_chat_id
+            FROM enrollments en JOIN users u ON u.id = en.user_id
+            WHERE en.event_id = ?
+            """,
+            (event_id,),
+        ).fetchall()
+
+    header = f"📢 [{ev['title']} · {dept_name}]\n{actor['full_name']}:\n{text}"
+    for r in recipients:
+        event_bus.notify(
+            "event_broadcast",
+            {
+                "actor_id": actor["id"],
+                "user_id": r["id"],
+                "phone": r["phone"],
+                "telegram_chat_id": r["telegram_chat_id"],
+                "message": header,
+                "audit_details": f"Xabar #{cur.lastrowid} -> {dept_name}",
+            },
+            conn,
+        )
+    dispatch_outbox(conn)
+    return {"id": cur.lastrowid, "recipient_count": len(recipients), "department_name": dept_name}
+
+
 def join_event(conn: sqlite3.Connection, event_id: int, user_id: int, via: str = "portal") -> dict[str, Any]:
     """Volontyorni tadbirga (saytdan yoki maxsus taklif havolasi orqali) biriktiradi."""
     ev = conn.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
@@ -470,13 +554,19 @@ def join_event(conn: sqlite3.Connection, event_id: int, user_id: int, via: str =
         "INSERT INTO enrollments (event_id, user_id, assigned_role, status, joined_via, created_at) VALUES (?, ?, 'Volontyor', 'joined', ?, ?)",
         (event_id, user_id, via, utc_now_iso()),
     )
+    welcome_text = (ev["welcome_message"] or "").strip()
+    tg_msg = (
+        f"🎉 '{ev['title']}' tadbiriga qabul qilindingiz!\n\n{welcome_text}"
+        if welcome_text
+        else f"Siz '{ev['title']}' tadbiriga ({ev['start_date']}) qo'shildingiz! Bo'lim va rol tayinlanishini portalda kuzating."
+    )
     event_bus.notify(
         "event_joined",
         {
             "user_id": user_id,
             "phone": user["phone"],
             "telegram_chat_id": user["telegram_chat_id"],
-            "message": f"Siz '{ev['title']}' tadbiriga ({ev['start_date']}) qo'shildingiz! Bo'lim va rol tayinlanishini portalda kuzating.",
+            "message": tg_msg,
         },
         conn,
     )
