@@ -83,18 +83,19 @@
   {% if err %}<div class="alert alert-err">{{ err }}</div>{% endif %}
 
   {% if section == 'organizers' %}
+  {% set waiting_orgs = pending_orgs | selectattr('organizer_status', 'equalto', 'pending') | list %}
+  {% set reviewed_orgs = pending_orgs | rejectattr('organizer_status', 'equalto', 'pending') | list %}
   <div class="card">
-    <h2 style="margin-top:0;">Tashkilotchilar ro‘yxati va hujjat tekshiruvi</h2>
+    <h2 style="margin-top:0;">Kutilayotgan tashkilotchi so‘rovlari ({{ waiting_orgs|length }})</h2>
     <table>
-      <thead><tr><th>Korxona / Tashkilot</th><th>Mas’ul</th><th>Telefon</th><th>Yuklangan hujjat</th><th>Holat</th><th>Qaror</th></tr></thead>
+      <thead><tr><th>Korxona / Tashkilot</th><th>Mas’ul</th><th>Telefon</th><th>Yuklangan hujjat</th><th>Qaror</th></tr></thead>
       <tbody>
-        {% for o in pending_orgs %}
+        {% for o in waiting_orgs %}
         <tr>
           <td><strong>{{ o.company_name }}</strong></td>
           <td>{{ o.full_name }}</td>
           <td>{{ o.phone }}</td>
           <td><a class="btn btn-sm" href="/admin/organizers/{{ o.id }}/doc">Hujjatni yuklash ({{ o.verification_doc_name }})</a></td>
-          <td><strong>{{ o.organizer_status }}</strong></td>
           <td>
             <form method="post" action="/admin/organizers/{{ o.id }}/review" style="display:flex;gap:6px;margin:0;">
               <button class="btn btn-green btn-sm" type="submit" name="decision" value="approved">Tasdiqlash</button>
@@ -103,24 +104,60 @@
           </td>
         </tr>
         {% else %}
-        <tr><td colspan="6">Tashkilotchilar arizasi yo‘q.</td></tr>
+        <tr><td colspan="5">Kutilayotgan yangi tashkilotchi so‘rovlari yo‘q.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2 style="margin-top:0;">Ko‘rib chiqilgan tashkilotchilar ({{ reviewed_orgs|length }})</h2>
+    <table>
+      <thead><tr><th>Korxona / Tashkilot</th><th>Mas’ul</th><th>Telefon</th><th>Yuklangan hujjat</th><th>Holat</th><th>Amal</th></tr></thead>
+      <tbody>
+        {% for o in reviewed_orgs %}
+        <tr>
+          <td><strong>{{ o.company_name }}</strong></td>
+          <td>{{ o.full_name }}</td>
+          <td>{{ o.phone }}</td>
+          <td><a class="btn btn-sm" href="/admin/organizers/{{ o.id }}/doc">{{ o.verification_doc_name }}</a></td>
+          <td>
+            {% if o.organizer_status == 'approved' %}
+              <span class="pill">✓ Tasdiqlangan</span>
+            {% else %}
+              <span class="pill" style="background:#DC2626;">✗ Rad etilgan</span>
+            {% endif %}
+          </td>
+          <td>
+            <form method="post" action="/admin/organizers/{{ o.id }}/review" style="margin:0;">
+              {% if o.organizer_status == 'approved' %}
+                <button class="btn btn-red btn-sm" type="submit" name="decision" value="rejected">Bekor qilish</button>
+              {% else %}
+                <button class="btn btn-green btn-sm" type="submit" name="decision" value="approved">Qayta tasdiqlash</button>
+              {% endif %}
+            </form>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6">Hozircha ko‘rib chiqilgan tashkilotchilar yo‘q.</td></tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
 
   {% elif section == 'events' %}
+  {% set waiting_events = events | selectattr('approval_status', 'equalto', 'pending') | list %}
+  {% set reviewed_events = events | rejectattr('approval_status', 'equalto', 'pending') | list %}
   <div class="card">
-    <h2 style="margin-top:0;">Tadbirlarni tasdiqlash</h2>
+    <h2 style="margin-top:0;">Tasdiqlash kutilayotgan tadbirlar ({{ waiting_events|length }})</h2>
     <table>
-      <thead><tr><th>Tadbir</th><th>Tashkilot</th><th>Sana / Shahar</th><th>Holat</th><th>Qaror</th></tr></thead>
+      <thead><tr><th>Tadbir</th><th>Tashkilot</th><th>Sana / Shahar</th><th>Qaror</th></tr></thead>
       <tbody>
-        {% for e in events %}
+        {% for e in waiting_events %}
         <tr>
           <td><strong>{{ e.title }}</strong><br><a href="/events/{{ e.id }}">Portalni ko‘rish</a></td>
           <td>{{ e.company_name or e.organizer_name }}</td>
           <td>{{ e.start_date }} – {{ e.end_date }}<br>{{ e.city }}</td>
-          <td><strong>{{ e.approval_status }}</strong></td>
           <td>
             <form method="post" action="/admin/events/{{ e.id }}/review" style="display:flex;gap:6px;margin:0;align-items:center;">
               <input type="text" name="note" placeholder="Izoh" style="width:140px;margin:0;padding:5px;">
@@ -130,7 +167,41 @@
           </td>
         </tr>
         {% else %}
-        <tr><td colspan="5">Tadbirlar yo‘q.</td></tr>
+        <tr><td colspan="4">Tasdiqlash kutilayotgan tadbirlar yo‘q.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2 style="margin-top:0;">Ko‘rib chiqilgan tadbirlar ({{ reviewed_events|length }})</h2>
+    <table>
+      <thead><tr><th>Tadbir</th><th>Tashkilot</th><th>Sana / Shahar</th><th>Holat</th><th>Amal</th></tr></thead>
+      <tbody>
+        {% for e in reviewed_events %}
+        <tr>
+          <td><strong>{{ e.title }}</strong><br><a href="/events/{{ e.id }}">Portalni ko‘rish</a></td>
+          <td>{{ e.company_name or e.organizer_name }}</td>
+          <td>{{ e.start_date }} – {{ e.end_date }}<br>{{ e.city }}</td>
+          <td>
+            {% if e.approval_status == 'approved' %}
+              <span class="pill">✓ Tasdiqlangan</span>
+            {% else %}
+              <span class="pill" style="background:#DC2626;">✗ Rad etilgan</span>
+            {% endif %}
+          </td>
+          <td>
+            <form method="post" action="/admin/events/{{ e.id }}/review" style="margin:0;">
+              {% if e.approval_status == 'approved' %}
+                <button class="btn btn-red btn-sm" type="submit" name="decision" value="rejected">Rad etish</button>
+              {% else %}
+                <button class="btn btn-green btn-sm" type="submit" name="decision" value="approved">Qayta tasdiqlash</button>
+              {% endif %}
+            </form>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5">Ko‘rib chiqilgan tadbirlar yo‘q.</td></tr>
         {% endfor %}
       </tbody>
     </table>
