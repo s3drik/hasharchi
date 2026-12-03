@@ -374,8 +374,8 @@ def build() -> None:
         ["FR-11", "Tadbir asoschisi va Lead bo‘lim/davomat jadvallarini .xlsx, .csv, .json, .pdf formatlarda yuklab olishi kerak."],
         ["FR-12", "Tadbir asoschisi .xlsx, .csv, .json fayllardan bo‘lim va planlarni import qila olishi kerak."],
         ["FR-13", "Tadbir asoschisi volontyorga sertifikat va 1–5 baho/review yuborishi, volontyor esa PDF sertifikatni yuklab olishi kerak."],
-        ["FR-14", "Telegram bot /start (kontakt orqali OTP), /events, /my (bo‘lim va rol), /hours buyruqlariga javob berishi kerak."],
-        ["FR-15", "Keraksiz yangiliklar va demo elementlari bo‘lmasligi, har bir rol alohida menyu va interfeysda ishlashi kerak."],
+        ["FR-14", "Telegram bot /start (kontakt orqali OTP), /events, /my (bo‘lim va rol), /hours buyruqlariga javob berishi hamda tadbir/bo‘lim xabarlarini va welcome_message ni yetkazishi kerak."],
+        ["FR-15", "Tadbir asoschisi tadbirni ochiq (public list) yoki yopiq (faqat havola) qila olishi, bo‘lim/tadbirga Telegram xabar yuborishi va har rol alohida menyuda ishlashi kerak."],
     ]
     add_table(doc, ["Kod", "Funksional talab"], frs, col_widths_cm=[1.8, 14.7], font_size=11)
 
@@ -448,9 +448,26 @@ def build() -> None:
 │   ├── bot.py              # Telegram Bot API (/start, /events, /my, /hours)
 │   ├── web.py              # FastAPI marshrutlari
 │   └── templates/          # 11 ta rolga mos HTML shablon
-├── tests/test_hasharchi.py # 10 ta pytest testi
+├── tests/test_hasharchi.py # 12 ta pytest testi
 ├── diagrams/               # 4 ta UML diagramma
 └── screenshots/            # 7 ta UI + 1 ta pytest skrinshoti""",
+    )
+    add_heading_uz(doc, "7.1. Git repozitoriy kommitlar tarixi", level=2)
+    add_table(
+        doc,
+        ["Commit", "Izoh (har bir kichik ish uchun alohida saqlangan)"],
+        [
+            ["dba740e", "chore: loyiha tuzilmasi, konfiguratsiya va SQLite sxemasi"],
+            ["4ab379d", "feat(security): PBKDF2 parol xeshlash, HMAC QR/sessiya va CSV himoyasi"],
+            ["a2c6aa2", "feat(patterns): Observer, Strategy va Factory Method patternlari"],
+            ["f226964", "feat(v2): rollarga mos alohida UI, .env admin, bo‘limlar, ixtiyoriy QR va sertifikatlar"],
+            ["7b63128", "fix(bot): FastAPI bilan birga avtomatik Telegram polling va outbox chat_id tuzatishi"],
+            ["fefd64f", "fix(admin-ui): kutilayotgan va tasdiqlangan so‘rovlarni alohida jadvallarga ajratish"],
+            ["344e2be", "feat(events): ochiq/yopiq tadbir tanlovi va nusxalanadigan taklif havolasi"],
+            ["50bcc50", "feat(messages): bo‘lim/tadbir Telegram xabarlari, welcome_message va Lead profili havolasi"],
+        ],
+        col_widths_cm=[2.6, 13.9],
+        font_size=11,
     )
 
     # 8-QADAM
@@ -467,23 +484,29 @@ def build() -> None:
         col_widths_cm=[3.2, 5.8, 7.5],
         font_size=11,
     )
+    add_heading_uz(doc, "8.1. Kod ko‘rigi (Code Review) natijasi", level=2)
+    add_bullet(doc, "1-topilma: ", "FastAPI da eskirgan @app.on_event('startup') o‘rniga lifespan kontekst menejeri qo‘llandi va Telegram polling fon oqimi xavfsiz to‘xtatiladigan qilindi (7b63128).")
+    add_bullet(doc, "2-topilma: ", "dispatch_outbox() da telegram_chat_id bo‘sh bo‘lganda telefon raqamini Telegram API ga yuborish (400 xatosi) bartaraf etildi (7b63128).")
+    add_bullet(doc, "3-topilma: ", "Admin panelda tasdiqlangan tashkilotchilar kutilayotganlardan ajratildi (fefd64f) va CSV/Excel kataklari formula injection dan tozalandi (4ab379d).")
+
+    add_heading_uz(doc, "8.2. Xavflar jadvali va himoya kiritilgan kommitlar", level=2)
     add_table(
         doc,
-        ["Xavf / Tahdid", "Daraja", "Kodda amalga oshirilgan himoya"],
+        ["Xavf / Tahdid", "Daraja", "Kodda amalga oshirilgan himoya", "Commit"],
         [
-            ["Admin hisobini tashqaridan ochib olish", "Yuqori", "Ommaviy ro‘yxat faqat volunteer/organizer; birinchi admin .env dan, keyingilari faqat Admin paneldan."],
-            ["Soxta tashkilotchi tadbir ochishi", "Yuqori", "Hujjat yuklash majburiy + Admin tashkilotchini va yaratilgan tadbirni alohida tasdiqlaydi."],
-            ["Boshqa bo‘lim davomatini o‘zgartirish (IDOR)", "O‘rta", "lead_tick_attendance() faqat asoschi yoki shu bo‘lim lead_user_id siga ruxsat beradi."],
-            ["Parol brute-force va QR soxtalashtirish", "Yuqori", "PBKDF2-SHA256, 5 xatoda 15 daq blokirovka va HMAC-SHA256 imzoli HSH-EVT-... tokeni."],
+            ["Admin hisobini tashqaridan ochib olish", "Yuqori", "Birinchi admin faqat .env dan, keyingilari faqat Admin paneldan yaratiladi.", "f226964"],
+            ["Soxta tashkilotchi tadbir ochishi", "Yuqori", "Hujjat yuklash majburiy + Admin tashkilotchi va tadbirni tasdiqlaydi.", "f226964"],
+            ["Boshqa bo‘lim davomati/xabariga kirish (IDOR)", "O‘rta", "lead_tick_attendance() va send_event_message() faqat shu bo‘lim Lead ga ruxsat beradi.", "50bcc50"],
+            ["Parol brute-force, QR soxtalashtirish, CSV hujumi", "Yuqori", "PBKDF2-SHA256, 5 xatoda 15 daq blok, HMAC QR imzo va sanitize_spreadsheet_cell().", "4ab379d"],
         ],
-        col_widths_cm=[5.2, 2.0, 9.3],
+        col_widths_cm=[4.8, 1.8, 7.7, 2.2],
         font_size=11,
     )
 
     # 9-QADAM
     add_heading_uz(doc, "9-QADAM. TESTLASH VA KODNI O‘LCHASH", level=1, page_break_before=True)
-    add_p(doc, "10 ta avtomatik pytest testi (tests/test_hasharchi.py) yozildi va barchasi yashil (PASSED) natija berdi:")
-    add_figure(doc, SHOTS / "08_pytest_green.png", "12-rasm. Pytest avtomatik testlarining barcha 10 ta test bo‘yicha natijasi", width_in=6.0)
+    add_p(doc, "12 ta avtomatik pytest testi (tests/test_hasharchi.py) yozildi va barchasi yashil (PASSED) natija berdi:")
+    add_figure(doc, SHOTS / "08_pytest_green.png", "12-rasm. Pytest avtomatik testlarining barcha 12 ta test bo‘yicha natijasi", width_in=6.0)
     add_table(
         doc,
         ["Chegaraviy holat", "Kirish", "Natija"],
@@ -491,15 +514,37 @@ def build() -> None:
             ["Telefon raqami chegarasi", "'901234567', '12345', '+99890123456789'", "9 raqam qabul; 5 va 14 raqam ValueError bilan rad etildi."],
             ["5 xato parol chegarasi", "4 ta xato vs 5-xato", "5-urinishda hisob 15 daqiqaga bloklandi."],
             ["QR o‘chirilgan vs yoqilgan", "qr_enabled=0 vs qr_enabled=1", "0 da skaner rad etildi, Lead tick ishladi; 1 da volontyor QR skaner ishladi."],
-            ["Sertifikat va soatlar yig‘indisi", "09:00–15:00 check-in/out", "6.0 soat avtomatik hisoblanib sertifikatga tushdi."],
+            ["Ochiq vs Yopiq tadbir", "is_public=0 vs is_public=1", "Yopiq tadbir ommaviy ro‘yxatda chiqmadi, /join/{code} orqali ochildi."],
         ],
         col_widths_cm=[4.8, 4.7, 7.0],
         font_size=11,
     )
-    add_heading_uz(doc, "9.1. Halstead metrikalari va Siklomatik murakkablik V(G)", level=2)
+    add_heading_uz(doc, "9.1. Halstead metrikalari (qo‘lda hisob) va Siklomatik murakkablik V(G)", level=2)
+    add_code_block(
+        doc,
+        """def verify_password(password: str, stored_hash: str) -> bool:
+    try:
+        algo, salt, digest_hex = stored_hash.split("$", 2)
+    except ValueError:
+        return False
+    if algo != "pbkdf2_sha256":
+        return False
+    candidate = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 120_000)
+    return hmac.compare_digest(candidate.hex(), digest_hex)""",
+    )
+    add_table(
+        doc,
+        ["Guruh", "Tokenlar va takrorlanish soni", "Noyob (n)", "Jami (N)"],
+        [
+            ["Operatorlar", "try(1), except(1), if(1), return(3), =(2), !=(1), ,(8), .(6), split()(1), pbkdf2_hmac()(1), encode()(2), compare_digest()(1), hex()(1)", "n1 = 13", "N1 = 29"],
+            ["Operandlar", "stored_hash(1), algo(2), salt(2), digest_hex(2), ValueError(1), False(2), \"$\"(1), 2(1), \"pbkdf2_sha256\"(1), candidate(2), hashlib(1), \"sha256\"(1), password(1), \"utf-8\"(2), 120_000(1), hmac(1)", "n2 = 16", "N2 = 22"],
+        ],
+        col_widths_cm=[3.2, 9.8, 1.7, 1.8],
+        font_size=10,
+    )
     add_p(
         doc,
-        "app/security.py::verify_password funksiyasi uchun Halstead o‘lchovlari: n1 = 13, N1 = 29, n2 = 16, N2 = 22; n = 29, N = 51, V = 51 · log2(29) = 247.76 bit, D = 8.94, E = 2214.33, T = 123.02 s, B = 0.0826.",
+        "Halstead natijalari: n = 13 + 16 = 29; N = 29 + 22 = 51; V = 51 · log2(29) = 247.76 bit; D = (13/2)·(22/16) = 8.94; E = 8.94 · 247.76 = 2214.33; T = E/18 = 123.02 s; B = V/3000 = 0.0826.",
     )
     add_table(
         doc,
@@ -543,7 +588,7 @@ def build() -> None:
     )
     add_p(
         doc,
-        "Eng qiyin qism — ixtiyoriy QR davomat va bo‘lim ish boshqaruvchisi tick mexanizmini yagona jadvalda birlashtirish hamda har bir rol uchun alohida UX interfeysini toza saqlash bo‘ldi. Eng foydali bosqich esa loyihalash va pytest testlari bo‘ldi: barcha 10 ta avtotest 1.62 soniyada o‘tib, xavfsizlik va biznes qoidalarining barqarorligini tasdiqladi.",
+        "Eng qiyin qism — ixtiyoriy QR davomat va bo‘lim ish boshqaruvchisi tick mexanizmini yagona jadvalda birlashtirish hamda har bir rol uchun alohida UX interfeysini toza saqlash bo‘ldi. Eng foydali bosqich esa loyihalash va pytest testlari bo‘ldi: barcha 12 ta avtotest 1.91 soniyada o‘tib, xavfsizlik va biznes qoidalarining barqarorligini tasdiqladi.",
     )
 
     # ADABIYOTLAR
