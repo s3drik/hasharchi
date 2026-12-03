@@ -328,12 +328,12 @@ def admin_review_event(conn: sqlite3.Connection, actor: dict[str, Any], event_id
 # =============================================================================
 
 def list_public_events(conn: sqlite3.Connection, city: str = "", category: str = "", query: str = "") -> list[dict[str, Any]]:
-    """Faqat administrator tasdiqlagan faol tadbirlarni qaytaradi."""
+    """Faqat administrator tasdiqlagan va ochiq (is_public=1) faol tadbirlarni qaytaradi."""
     sql = """
         SELECT e.*, u.full_name AS organizer_name, u.company_name
         FROM events e
         JOIN users u ON u.id = e.organizer_id
-        WHERE e.approval_status = 'approved' AND e.status = 'active'
+        WHERE e.approval_status = 'approved' AND e.status = 'active' AND e.is_public = 1
     """
     params: list[Any] = []
     if city:
@@ -365,6 +365,7 @@ def create_event(
     end_date: str,
     description: str,
     qr_enabled: bool = False,
+    is_public: bool = True,
 ) -> dict[str, Any]:
     """Tasdiqlangan tashkilotchi yoki admin yangi tadbir yaratadi (tadbir admin tasdig'iga tushadi)."""
     if actor["role"] not in ("organizer", "admin"):
@@ -384,14 +385,14 @@ def create_event(
         """
         INSERT INTO events (
             title, category, city, address, start_date, end_date, description,
-            organizer_id, approval_status, invite_code, qr_enabled, status, created_at
+            organizer_id, approval_status, invite_code, is_public, qr_enabled, status, created_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
         """,
         (
             title.strip(), category.strip() or "Xalqaro tadbir", city.strip() or "Toshkent",
             address.strip(), start_date.strip(), end_dt, description.strip(),
-            actor["id"], approval, invite_code, 1 if qr_enabled else 0, utc_now_iso(),
+            actor["id"], approval, invite_code, 1 if is_public else 0, 1 if qr_enabled else 0, utc_now_iso(),
         ),
     )
     event_id = cur.lastrowid
@@ -441,6 +442,13 @@ def toggle_event_qr(conn: sqlite3.Connection, event_id: int, actor: dict[str, An
     token = sign_event_qr_token(event_id) if enabled else ""
     conn.execute("UPDATE events SET qr_enabled = ?, qr_secret_token = ? WHERE id = ?", (1 if enabled else 0, token, event_id))
     return token
+
+
+def toggle_event_visibility(conn: sqlite3.Connection, event_id: int, actor: dict[str, Any], is_public: bool) -> None:
+    """Tadbir asoschisi tadbirning ochiq (public list) yoki yopiq (faqat havola) holatini o'zgartiradi."""
+    if not is_event_founder_or_admin(conn, event_id, actor):
+        raise PermissionDeniedError("Faqat tadbir asoschisi ko'rinish holatini o'zgartira oladi.")
+    conn.execute("UPDATE events SET is_public = ? WHERE id = ?", (1 if is_public else 0, event_id))
 
 
 def join_event(conn: sqlite3.Connection, event_id: int, user_id: int, via: str = "portal") -> dict[str, Any]:

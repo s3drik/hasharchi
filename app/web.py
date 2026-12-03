@@ -43,6 +43,7 @@ from app.services import (
     register_volunteer,
     toggle_event_plan,
     toggle_event_qr,
+    toggle_event_visibility,
     verify_otp,
     volunteer_qr_checkin,
 )
@@ -374,13 +375,17 @@ def organizer_create_event(
     end_date: str = Form(""),
     description: str = Form(""),
     qr_enabled: str = Form(""),
+    is_public: str = Form(""),
 ):
     user = _current_user(request)
     if not user:
         return _redirect("/login", err="Avval tizimga kiring.")
     with db_session() as conn:
         try:
-            res = create_event(conn, user, title, category, city, address, start_date, end_date, description, qr_enabled=(qr_enabled == "1"))
+            res = create_event(
+                conn, user, title, category, city, address, start_date, end_date, description,
+                qr_enabled=(qr_enabled == "1"), is_public=(is_public == "1"),
+            )
             msg = (
                 "Tadbir yaratildi va faollashdi!"
                 if res["approval_status"] == "approved"
@@ -439,6 +444,9 @@ def event_workspace_page(request: Request, event_id: int, tab: str = "overview",
                 (event_id, user["id"]),
             ).fetchone()
             my_enrollment = dict(enr) if enr else None
+
+        if not ev["is_public"] and not founder and not my_enrollment:
+            raise HTTPException(status_code=403, detail="Bu tadbir yopiq — faqat maxsus taklif havolasi orqali kirish mumkin")
 
         departments = [
             dict(d)
@@ -576,6 +584,20 @@ def event_toggle_qr(request: Request, event_id: int, enabled: str = Form("0")):
             return _redirect(f"/events/{event_id}?tab=attendance", msg="QR davomat holati yangilandi.")
         except PermissionDeniedError as exc:
             return _redirect(f"/events/{event_id}?tab=attendance", err=str(exc))
+
+
+@app.post("/events/{event_id}/visibility/toggle")
+def event_toggle_visibility(request: Request, event_id: int, is_public: str = Form("1")):
+    user = _current_user(request)
+    if not user:
+        return _redirect("/login")
+    with db_session() as conn:
+        try:
+            toggle_event_visibility(conn, event_id, user, is_public == "1")
+            label = "ochiq (ommaviy ro'yxatda ko'rinadi)" if is_public == "1" else "yopiq (faqat taklif havolasi orqali)"
+            return _redirect(f"/events/{event_id}", msg=f"Tadbir holati: {label}.")
+        except PermissionDeniedError as exc:
+            return _redirect(f"/events/{event_id}", err=str(exc))
 
 
 @app.get("/events/{event_id}/qr.png")

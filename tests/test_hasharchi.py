@@ -35,6 +35,8 @@ from app.services import (
     register_volunteer,
     toggle_event_plan,
     toggle_event_qr,
+    toggle_event_visibility,
+    list_public_events,
     verify_otp,
     volunteer_qr_checkin,
 )
@@ -266,3 +268,23 @@ def test_distinct_role_web_routes(env_db: Path):
         assert login_res.status_code == 303
         assert login_res.headers["location"].startswith("/admin")
         assert client.get("/admin").status_code == 200
+
+
+def test_event_public_and_private_visibility(env_db: Path):
+    with db_session(env_db) as conn:
+        admin = authenticate_user(conn, "+998901000001", "AdminStrong!2026")
+        priv = create_event(conn, admin, "Yopiq tadbir", "Ichki", "Toshkent", "Ofis", "2026-11-01", "2026-11-02", "Faqat link", is_public=False)
+        pub = create_event(conn, admin, "Ochiq tadbir", "Forum", "Toshkent", "Markaz", "2026-11-05", "2026-11-06", "Hammaga", is_public=True)
+
+        public_ids = [e["id"] for e in list_public_events(conn)]
+        assert pub["id"] in public_ids
+        assert priv["id"] not in public_ids
+
+        # Yopiq tadbirga taklif havolasi orqali qo'shilish mumkin
+        vol = _make_verified_volunteer(conn, "Taklifli Volontyor", "+998908889900")
+        joined = join_by_invite_code(conn, priv["invite_code"], vol["id"])
+        assert joined["event"]["id"] == priv["id"]
+
+        # Asoschi tadbirni ochiq qilsa ommaviy ro'yxatga chiqadi
+        toggle_event_visibility(conn, priv["id"], admin, True)
+        assert priv["id"] in [e["id"] for e in list_public_events(conn)]

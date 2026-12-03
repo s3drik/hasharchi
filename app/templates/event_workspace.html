@@ -5,13 +5,25 @@
   <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;align-items:flex-start;">
     <div>
       <span class="badge">{{ event.category }}</span>
+      <span class="badge {% if not event.is_public %}badge-warn{% endif %}">
+        {{ 'Ochiq (Public)' if event.is_public else 'Yopiq (Faqat havola orqali)' }}
+      </span>
       <span class="badge {% if not event.qr_enabled %}badge-warn{% endif %}">
         QR davomat: {{ 'Yoqilgan' if event.qr_enabled else 'O‘chirilgan (Ish boshqaruvchi belgilaydi)' }}
       </span>
       <h1 style="margin:8px 0 4px;color:var(--green-dark);">{{ event.title }}</h1>
       <p class="meta" style="margin:0;">🏢 {{ event.company_name or event.organizer_name }} · 📍 {{ event.city }}, {{ event.address }} · 📅 {{ event.start_date }} – {{ event.end_date }}</p>
       {% if founder %}
-        <p class="meta" style="margin:6px 0 0;">🔗 Taklif havolasi: <code>/join/{{ event.invite_code }}</code></p>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:8px;">
+          <input type="text" readonly id="ws-invite-link" value="{{ request.base_url }}join/{{ event.invite_code }}" style="margin:0;padding:5px 8px;font-size:12px;font-family:monospace;max-width:340px;background:#F8FAFC;">
+          <button class="btn btn-outline btn-sm" type="button" onclick="copyInvite(this)">Havolani nusxalash</button>
+          <form method="post" action="/events/{{ event.id }}/visibility/toggle" style="margin:0;display:inline;">
+            <input type="hidden" name="is_public" value="{{ '0' if event.is_public else '1' }}">
+            <button class="btn btn-outline btn-sm" type="submit">
+              {{ 'Yopiq qilish' if event.is_public else 'Ochiq qilish' }}
+            </button>
+          </form>
+        </div>
       {% endif %}
     </div>
     <div>
@@ -363,4 +375,20 @@
   {% endif %}
 </div>
 {% endif %}
+<script>
+function copyInvite(btn) {
+  const el = document.getElementById('ws-invite-link');
+  if (!el) return;
+  el.select();
+  el.setSelectionRange(0, 99999);
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(el.value).catch(() => document.execCommand('copy'));
+  } else {
+    document.execCommand('copy');
+  }
+  const orig = btn.textContent;
+  btn.textContent = '✓ Nusxalandi';
+  setTimeout(() => { btn.textContent = orig; }, 1600);
+}
+</script>
 {% endblock %}

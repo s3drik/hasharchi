@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS events (
     approval_status TEXT NOT NULL DEFAULT 'pending',
     admin_note TEXT NOT NULL DEFAULT '',
     invite_code TEXT NOT NULL UNIQUE,
+    is_public INTEGER NOT NULL DEFAULT 1,
     qr_enabled INTEGER NOT NULL DEFAULT 0,
     qr_secret_token TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'active',
@@ -193,6 +194,9 @@ def init_db(db_path: Path | None = None) -> None:
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
     with db_session(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(events)").fetchall()}
+        if "is_public" not in cols:
+            conn.execute("ALTER TABLE events ADD COLUMN is_public INTEGER NOT NULL DEFAULT 1")
         _ensure_root_admin(conn)
 
 

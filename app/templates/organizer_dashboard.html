@@ -34,6 +34,10 @@
       </div>
       <label>Tavsif</label>
       <textarea name="description" rows="3"></textarea>
+      <label style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
+        <input type="checkbox" name="is_public" value="1" checked style="width:auto;margin:0;">
+        Ommaviy ro‘yxatda ko‘rinsin (ochiq tadbir; belgilanmasa faqat havola orqali kiriladi)
+      </label>
       <label style="display:flex;align-items:center;gap:8px;margin-bottom:14px;">
         <input type="checkbox" name="qr_enabled" value="1" style="width:auto;margin:0;">
         Davomat uchun QR-kod skanerlashni yoqish (ixtiyoriy)
@@ -55,8 +59,13 @@
           {{ ev.approval_status }}
         </span>
       </div>
-      <div class="meta">{{ ev.start_date }} – {{ ev.end_date }} · {{ ev.dept_count }} bo‘lim · {{ ev.member_count }} volontyor</div>
-      <div class="meta" style="margin:4px 0 8px;">Maxsus taklif havolasi: <code>/join/{{ ev.invite_code }}</code></div>
+      <div class="meta">{{ ev.start_date }} – {{ ev.end_date }} · {{ ev.dept_count }} bo‘lim · {{ ev.member_count }} volontyor ·
+        <strong>{{ 'Ochiq' if ev.is_public else 'Yopiq (faqat havola)' }}</strong>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center;margin:6px 0 8px;">
+        <input type="text" readonly value="{{ request.base_url }}join/{{ ev.invite_code }}" id="inv-{{ ev.id }}" style="margin:0;padding:5px 8px;font-size:12px;font-family:monospace;background:#F8FAFC;">
+        <button class="btn btn-outline btn-sm" type="button" onclick="copyLink('inv-{{ ev.id }}', this)" style="white-space:nowrap;">Nusxalash</button>
+      </div>
       {% if ev.admin_note %}<div class="meta" style="color:var(--danger);">Admin izohi: {{ ev.admin_note }}</div>{% endif %}
       <a class="btn btn-sm" href="/events/{{ ev.id }}">Tadbir platformasini ochish →</a>
     </div>
@@ -65,4 +74,20 @@
     {% endfor %}
   </div>
 </div>
+<script>
+function copyLink(inputId, btn) {
+  const el = document.getElementById(inputId);
+  if (!el) return;
+  el.select();
+  el.setSelectionRange(0, 99999);
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(el.value).catch(() => document.execCommand('copy'));
+  } else {
+    document.execCommand('copy');
+  }
+  const orig = btn.textContent;
+  btn.textContent = '✓ Nusxalandi';
+  setTimeout(() => { btn.textContent = orig; }, 1600);
+}
+</script>
 {% endblock %}
