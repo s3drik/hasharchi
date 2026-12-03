@@ -11,7 +11,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
-from app.bot import handle_telegram_update
+from app.bot import handle_telegram_update, start_polling_in_background
 from app.config import settings
 from app.database import db_session, init_db
 from app.patterns import dispatch_outbox, generate_certificate_pdf
@@ -55,7 +55,12 @@ templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
-    yield
+    stop_ev = start_polling_in_background()
+    try:
+        yield
+    finally:
+        if stop_ev is not None:
+            stop_ev.set()
 
 
 app = FastAPI(title="Hasharchi", version="2.0.0", lifespan=lifespan)

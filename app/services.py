@@ -220,12 +220,19 @@ def link_telegram_by_phone(conn: sqlite3.Connection, raw_phone: str, chat_id: st
     if not user:
         return None
     conn.execute("UPDATE users SET telegram_chat_id = ? WHERE id = ?", (str(chat_id), user["id"]))
+    conn.execute(
+        "UPDATE notification_outbox SET telegram_chat_id = ? WHERE phone = ? AND telegram_chat_id = ''",
+        (str(chat_id), phone),
+    )
     pending_otp = conn.execute(
         "SELECT code FROM otp_codes WHERE phone = ? AND used = 0 AND expires_at >= ? ORDER BY id DESC LIMIT 1",
         (phone, utc_now_iso()),
     ).fetchone()
+    otp_code = pending_otp["code"] if pending_otp else None
+    if not otp_code and not user["is_verified"]:
+        otp_code = issue_otp(conn, phone, user_id=user["id"], purpose="verify")
     updated = dict(conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone())
-    updated["pending_otp"] = pending_otp["code"] if pending_otp else None
+    updated["pending_otp"] = otp_code
     return updated
 
 

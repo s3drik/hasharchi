@@ -138,6 +138,9 @@ def dispatch_outbox(conn: sqlite3.Connection, strategy: NotificationStrategy | N
     sent_count = 0
     failed_count = 0
     for row in rows:
+        if isinstance(sender, TelegramBotStrategy) and not row["telegram_chat_id"]:
+            # Foydalanuvchi hali Telegram botga ulanmagan — urinishni sarflamay navbatda qoldiramiz
+            continue
         target = row["telegram_chat_id"] or row["phone"]
         ok, err = sender.send(target, row["message"])
         attempts = row["attempts"] + 1

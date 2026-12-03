@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
 import time
 from typing import Any
 
@@ -115,7 +116,7 @@ def handle_telegram_update(conn: sqlite3.Connection, update: dict[str, Any]) -> 
     return {"chat_id": chat_id, "reply": "Buyruqlar: /start, /events, /my, /hours", "keyboard": MAIN_KEYBOARD}
 
 
-def run_polling() -> None:
+def run_polling(stop_event: threading.Event | None = None) -> None:
     """Haqiqiy TELEGRAM_BOT_TOKEN bilan Telegram Bot API long-polling ishga tushiradi."""
     token = os.getenv("TELEGRAM_BOT_TOKEN") or settings.telegram_bot_token
     if not token:
@@ -123,23 +124,47 @@ def run_polling() -> None:
     init_db()
     offset = 0
     base_url = f"https://api.telegram.org/bot{token}"
-    while True:
+    print(f"[Hasharchi Bot] Polling ishga tushdi (@{settings.telegram_bot_username})", flush=True)
+    while not (stop_event and stop_event.is_set()):
         try:
-            resp = httpx.get(f"{base_url}/getUpdates", params={"timeout": 25, "offset": offset}, timeout=30.0)
-            for upd in resp.json().get("result", []):
+            resp = httpx.get(f"{base_url}/getUpdates", params={"timeout": 15, "offset": offset}, timeout=20.0)
+            data = resp.json()
+            if not data.get("ok"):
+                print("[Hasharchi Bot] getUpdates xatosi:", data, flush=True)
+                time.sleep(3)
+                continue
+            for upd in data.get("result", []):
                 offset = upd["update_id"] + 1
                 with db_session() as conn:
                     res = handle_telegram_update(conn, upd)
                     dispatch_outbox(conn)
                 if res.get("chat_id"):
-                    httpx.post(
+                    chat_target = int(res["chat_id"]) if str(res["chat_id"]).lstrip("-").isdigit() else res["chat_id"]
+                    sresp = httpx.post(
                         f"{base_url}/sendMessage",
-                        json={"chat_id": res["chat_id"], "text": res["reply"], "reply_markup": res["keyboard"]},
+                        json={"chat_id": chat_target, "text": res["reply"], "reply_markup": res["keyboard"]},
                         timeout=10.0,
                     )
+                    if sresp.status_code != 200:
+                        print("[Hasharchi Bot] sendMessage xatosi:", sresp.status_code, sresp.text, flush=True)
         except Exception as exc:
-            print("Polling xatosi:", exc)
+            if stop_event and stop_event.is_set():
+                break
+            print("[Hasharchi Bot] Polling xatosi:", exc, flush=True)
             time.sleep(3)
+
+
+def start_polling_in_background() -> threading.Event | None:
+    """FastAPI serveri bilan birga Telegram botni fon oqimida (thread) ishga tushiradi."""
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return None
+    token = os.getenv("TELEGRAM_BOT_TOKEN") or settings.telegram_bot_token
+    if not token:
+        return None
+    stop_event = threading.Event()
+    t = threading.Thread(target=run_polling, args=(stop_event,), daemon=True, name="hasharchi-tg-bot")
+    t.start()
+    return stop_event
 
 
 if __name__ == "__main__":
