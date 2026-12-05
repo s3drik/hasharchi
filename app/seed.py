@@ -51,7 +51,7 @@ def seed_sample_data(conn: sqlite3.Connection) -> None:
     ensure_user(
         "Nuritdinov Nurbek",
         "+998900000001",
-        "Nurbek2026!",
+        "Admin2026!",
         "admin",
         company_name="Hasharchi Platform Admin",
         bio="Tekshiruvchi administrator",
