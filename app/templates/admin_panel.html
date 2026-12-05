@@ -47,6 +47,16 @@
     .alert-err { background: #FEE2E2; color: #991B1B; }
     input { padding: 8px 10px; border: 1px solid #CBD5E1; border-radius: 7px; font: inherit; width: 100%; margin: 4px 0 10px; }
     label { font-size: 12px; font-weight: 600; color: #475569; }
+    .table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    @media (max-width: 768px) {
+      body { flex-direction: column; }
+      aside { width: 100%; padding: 14px; }
+      .adm-nav { display: flex; flex-wrap: wrap; gap: 6px; }
+      .adm-nav a { margin-bottom: 0; font-size: 13px; padding: 7px 10px; }
+      main { padding: 14px; }
+      .card { padding: 14px; }
+      table { min-width: 540px; }
+    }
   </style>
 </head>
 <body>

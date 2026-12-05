@@ -262,7 +262,7 @@ def test_fault_tolerant_outbox_and_telegram_bot(env_db: Path):
 
 def test_distinct_role_web_routes(env_db: Path):
     with TestClient(app) as client:
-        for route in ["/", "/login", "/register", "/organizer/register", "/verify-otp", "/health"]:
+        for route in ["/", "/events", "/volunteers", "/login", "/register", "/organizer/register", "/verify-otp", "/health"]:
             assert client.get(route).status_code == 200
 
         # Admin .env orqali kiradi va /admin ochiladi

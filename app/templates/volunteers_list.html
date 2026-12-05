@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Volontyorlar — Hasharchi{% endblock %}
+{% block content %}
+<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
+  <h1 style="margin:0;color:var(--green-dark);">Volontyorlar</h1>
+  {% if not user %}
+    <a class="btn btn-sm" href="/register">Volontyor bo‘lish</a>
+  {% endif %}
+</div>
+
+<section class="card" style="margin-bottom:18px;">
+  <form method="get" action="/volunteers" class="filter-grid-2">
+    <div>
+      <label>Qidiruv (ism, ko‘nikma, til)</label>
+      <input type="text" name="q" value="{{ q }}" style="margin:4px 0 0;">
+    </div>
+    <div>
+      <label>Hudud</label>
+      <input type="text" name="district" value="{{ district }}" style="margin:4px 0 0;">
+    </div>
+    <button class="btn" type="submit">Izlash</button>
+  </form>
+</section>
+
+<div class="grid">
+  {% for v in volunteers %}
+  <article class="card">
+    <h3 style="margin:0 0 4px;">{{ v.full_name }}</h3>
+    <p class="meta" style="margin:0 0 8px;">📍 {{ v.district }} · 🌐 {{ v.languages }}</p>
+    <p style="font-size:13px;margin:0 0 12px;">{{ v.skills or "Ko‘nikmalar ko‘rsatilmagan" }}</p>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+      <span class="badge">{{ v.cert_count }} sertifikat · {{ v.total_hours }} soat</span>
+      <a class="btn btn-outline btn-sm" href="/volunteers/{{ v.id }}">Portfolio →</a>
+    </div>
+  </article>
+  {% else %}
+  <div class="card"><p class="meta">Hozircha ommaviy volontyor profillari yo‘q.</p></div>
+  {% endfor %}
+</div>
+{% endblock %}

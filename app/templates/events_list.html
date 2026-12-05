@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Tadbirlar — Hasharchi{% endblock %}
+{% block content %}
+<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
+  <h1 style="margin:0;color:var(--green-dark);">Tadbirlar</h1>
+  {% if user and user.role in ['organizer', 'admin'] %}
+    <a class="btn btn-sm" href="/organizer">+ Tadbir yaratish</a>
+  {% endif %}
+</div>
+
+<section class="card" style="margin-bottom:18px;">
+  <form method="get" action="/events" class="filter-grid">
+    <div>
+      <label>Qidiruv</label>
+      <input type="text" name="q" value="{{ q }}" style="margin:4px 0 0;">
+    </div>
+    <div>
+      <label>Shahar</label>
+      <input type="text" name="city" value="{{ city }}" style="margin:4px 0 0;">
+    </div>
+    <div>
+      <label>Yo‘nalish</label>
+      <input type="text" name="category" value="{{ category }}" style="margin:4px 0 0;">
+    </div>
+    <button class="btn" type="submit">Izlash</button>
+  </form>
+</section>
+
+<div class="grid">
+  {% for ev in events %}
+  <article class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+      <span class="badge">{{ ev.category }}</span>
+      <span class="meta">{{ ev.start_date }} — {{ ev.end_date }}</span>
+    </div>
+    <h3 style="margin:4px 0 6px;">{{ ev.title }}</h3>
+    <p class="meta" style="margin:2px 0;">🏢 {{ ev.company_name or ev.organizer_name }}</p>
+    <p class="meta" style="margin:2px 0 10px;">📍 {{ ev.city }}, {{ ev.address }}</p>
+    <p style="font-size:14px;">{{ ev.description[:130] }}{% if ev.description|length > 130 %}...{% endif %}</p>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px;">
+      <span class="meta">{{ ev.dept_count }} bo‘lim · {{ ev.member_count }} volontyor</span>
+      <a class="btn btn-sm" href="/events/{{ ev.id }}">Tadbir portaliga kirish</a>
+    </div>
+  </article>
+  {% else %}
+  <div class="card"><p class="meta">Hozircha tasdiqlangan ochiq tadbirlar yo‘q.</p></div>
+  {% endfor %}
+</div>
+{% endblock %}

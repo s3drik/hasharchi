@@ -85,7 +85,7 @@
 <div class="grid-2" style="align-items:start;">
   <div class="card">
     <h2 style="margin-top:0;">Tadbir bo‘limlari</h2>
-    <table>
+    <div class="table-wrap"><table>
       <thead><tr><th>Bo‘lim</th><th>Joylashuv</th><th>Ish boshqaruvchi</th><th>A’zolar / Sig‘im</th></tr></thead>
       <tbody>
         {% for d in departments %}
@@ -109,7 +109,7 @@
         </tr>
         {% endfor %}
       </tbody>
-    </table>
+    </table></div>
     {% if founder %}
     <hr style="border:none;border-top:1px solid var(--border);margin:16px 0;">
     <h3>Yangi bo‘lim qo‘shish</h3>
@@ -257,7 +257,7 @@
 </div>
 
 <div class="card">
-  <table>
+  <div class="table-wrap"><table>
     <thead><tr><th>Volontyor</th><th>Bo‘lim</th><th>Keldi</th><th>Ketdi</th><th>Soat</th><th>Usul</th><th>Belgilash (Tick)</th></tr></thead>
     <tbody>
       {% for m in members %}
@@ -283,7 +283,7 @@
       </tr>
       {% endfor %}
     </tbody>
-  </table>
+  </table></div>
 </div>
 
 {% elif tab == 'plans' %}

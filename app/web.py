@@ -116,27 +116,54 @@ def _home_for_role(role: str) -> str:
 # =============================================================================
 
 @app.get("/", response_class=HTMLResponse)
-def home_page(request: Request, city: str = "", category: str = "", q: str = ""):
+def home_page(request: Request):
+    user = _current_user(request)
+    with db_session() as conn:
+        stats = {
+            "events": conn.execute("SELECT COUNT(*) FROM events WHERE approval_status = 'approved' AND status = 'active' AND is_public = 1").fetchone()[0],
+            "volunteers": conn.execute("SELECT COUNT(*) FROM users WHERE role = 'volunteer' AND is_verified = 1 AND is_blocked = 0").fetchone()[0],
+            "orgs": conn.execute("SELECT COUNT(*) FROM users WHERE role = 'organizer' AND organizer_status = 'approved'").fetchone()[0],
+        }
+    return templates.TemplateResponse(request, "index.html", _ctx(request, user, stats=stats))
+
+
+@app.get("/events", response_class=HTMLResponse)
+def events_list_page(request: Request, city: str = "", category: str = "", q: str = ""):
     user = _current_user(request)
     with db_session() as conn:
         events = list_public_events(conn, city=city, category=category, query=q)
-        volunteers = [
-            dict(r)
-            for r in conn.execute(
-                """
-                SELECT u.id, u.full_name, u.district, u.skills, u.languages,
-                       (SELECT COUNT(*) FROM certificates c WHERE c.user_id = u.id) AS cert_count,
-                       COALESCE((SELECT SUM(ar.worked_hours) FROM attendance_records ar WHERE ar.user_id = u.id), 0) AS total_hours
-                FROM users u
-                WHERE u.role = 'volunteer' AND u.is_verified = 1 AND u.is_blocked = 0 AND u.is_public_profile = 1
-                ORDER BY cert_count DESC, total_hours DESC, u.id DESC LIMIT 6
-                """
-            ).fetchall()
-        ]
     return templates.TemplateResponse(
         request,
-        "index.html",
-        _ctx(request, user, events=events, volunteers=volunteers, city=city, category=category, q=q),
+        "events_list.html",
+        _ctx(request, user, events=events, city=city, category=category, q=q),
+    )
+
+
+@app.get("/volunteers", response_class=HTMLResponse)
+def volunteers_list_page(request: Request, q: str = "", district: str = ""):
+    user = _current_user(request)
+    sql = """
+        SELECT u.id, u.full_name, u.district, u.skills, u.languages,
+               (SELECT COUNT(*) FROM certificates c WHERE c.user_id = u.id) AS cert_count,
+               COALESCE((SELECT SUM(ar.worked_hours) FROM attendance_records ar WHERE ar.user_id = u.id), 0) AS total_hours
+        FROM users u
+        WHERE u.role = 'volunteer' AND u.is_verified = 1 AND u.is_blocked = 0 AND u.is_public_profile = 1
+    """
+    params: list[Any] = []
+    if q.strip():
+        like = f"%{q.strip()}%"
+        sql += " AND (LOWER(u.full_name) LIKE LOWER(?) OR LOWER(u.skills) LIKE LOWER(?) OR LOWER(u.languages) LIKE LOWER(?))"
+        params.extend([like, like, like])
+    if district.strip():
+        sql += " AND LOWER(u.district) LIKE LOWER(?)"
+        params.append(f"%{district.strip()}%")
+    sql += " ORDER BY cert_count DESC, total_hours DESC, u.id DESC"
+    with db_session() as conn:
+        volunteers = [dict(r) for r in conn.execute(sql, params).fetchall()]
+    return templates.TemplateResponse(
+        request,
+        "volunteers_list.html",
+        _ctx(request, user, volunteers=volunteers, q=q, district=district),
     )
 
 

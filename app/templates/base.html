@@ -23,6 +23,7 @@
       color: var(--text);
       background: var(--bg);
       line-height: 1.5;
+      overflow-x: hidden;
     }
     a { color: var(--green); text-decoration: none; }
     a:hover { text-decoration: underline; }
@@ -36,11 +37,11 @@
     .nav-wrap {
       max-width: 1160px;
       margin: 0 auto;
-      padding: 12px 20px;
+      padding: 12px 18px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 14px;
+      gap: 12px;
       flex-wrap: wrap;
     }
     .brand {
@@ -61,19 +62,52 @@
       align-items: center;
       justify-content: center;
     }
-    nav { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; font-size: 14px; font-weight: 600; }
-    nav a { color: var(--text); padding: 6px 10px; border-radius: 8px; }
+    .menu-toggle {
+      display: none;
+      background: var(--mint);
+      color: var(--green-dark);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-size: 16px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    nav {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    nav a { color: var(--text); padding: 7px 10px; border-radius: 8px; }
     nav a:hover { background: var(--mint); text-decoration: none; }
-    .container { max-width: 1160px; margin: 0 auto; padding: 24px 20px 56px; }
+    .container { max-width: 1160px; margin: 0 auto; padding: 22px 18px 52px; }
     .card {
       background: #fff;
       border: 1px solid var(--border);
       border-radius: 12px;
-      padding: 20px;
+      padding: 18px;
       box-shadow: 0 1px 2px rgba(15, 75, 54, 0.04);
+      min-width: 0;
     }
-    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 16px; }
-    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 18px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+    .filter-grid {
+      display: grid;
+      grid-template-columns: 2fr 1fr 1fr auto;
+      gap: 12px;
+      align-items: end;
+    }
+    .filter-grid-2 {
+      display: grid;
+      grid-template-columns: 2fr 1fr auto;
+      gap: 12px;
+      align-items: end;
+    }
+    .table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
     .btn {
       display: inline-block;
       background: var(--green);
@@ -84,6 +118,7 @@
       font-size: 14px;
       font-weight: 600;
       cursor: pointer;
+      text-align: center;
     }
     .btn:hover { background: var(--green-dark); text-decoration: none; }
     .btn-outline { background: #fff; color: var(--green); border: 1px solid var(--green); }
@@ -107,7 +142,7 @@
     .alert-err { background: #FEE2E2; color: var(--danger); border: 1px solid #FCA5A5; }
     input, select, textarea {
       width: 100%;
-      padding: 9px 11px;
+      padding: 10px 11px;
       border: 1px solid var(--border);
       border-radius: 8px;
       font: inherit;
@@ -119,15 +154,41 @@
     th, td { border: 1px solid var(--border); padding: 9px 10px; text-align: left; vertical-align: middle; }
     th { background: var(--mint); color: var(--green-dark); }
     .meta { font-size: 13px; color: var(--muted); }
-    .auth-box { max-width: 440px; margin: 28px auto; }
+    .auth-box { max-width: 440px; margin: 22px auto; }
+
+    @media (max-width: 720px) {
+      .nav-wrap { padding: 10px 14px; }
+      .menu-toggle { display: inline-flex; align-items: center; }
+      nav {
+        display: none;
+        width: 100%;
+        flex-direction: column;
+        align-items: stretch;
+        padding-top: 10px;
+        border-top: 1px solid var(--border);
+        gap: 6px;
+      }
+      nav.open { display: flex; }
+      nav a, nav form, nav button { width: 100%; text-align: left; }
+      .container { padding: 14px 12px 40px; }
+      .card { padding: 14px; }
+      .grid, .grid-2, .grid-3, .filter-grid, .filter-grid-2 { grid-template-columns: 1fr !important; }
+      .hero-box { padding: 20px 16px !important; }
+      .hero-box h1 { font-size: 22px !important; }
+      h1 { font-size: 22px; }
+      h2 { font-size: 18px; }
+      table { min-width: 520px; }
+    }
   </style>
 </head>
 <body>
 <header>
   <div class="nav-wrap">
     <a class="brand" href="/"><span class="brand-mark">H</span><span>Hasharchi</span></a>
-    <nav>
-      <a href="/">Ochiq tadbirlar</a>
+    <button class="menu-toggle" type="button" onclick="document.getElementById('mainNav').classList.toggle('open')" aria-label="Menyu">☰</button>
+    <nav id="mainNav">
+      <a href="/events">Tadbirlar</a>
+      <a href="/volunteers">Volontyorlar</a>
       {% if user %}
         {% if user.role == 'volunteer' %}
           <a href="/me">Mening portalim</a>

@@ -1,73 +1,40 @@
 {% extends "base.html" %}
-{% block title %}Hasharchi — Xalqaro va mahalliy tadbirlar volontyorlik portali{% endblock %}
+{% block title %}Hasharchi — Volontyorlar va tadbirlar platformasi{% endblock %}
 {% block content %}
-<section style="background:linear-gradient(135deg,#0F4B36,#176B4D);color:#fff;border-radius:16px;padding:30px;margin-bottom:22px;">
-  <h1 style="margin:0 0 8px;font-size:28px;">Xalqaro va mahalliy tadbirlar uchun volontyorlar platformasi</h1>
-  <p style="margin:0 0 18px;max-width:680px;opacity:0.93;">
-    Olimpiadalar, forumlar, konferensiyalar va ijtimoiy tadbirlarda qatnashing, bo‘limlarda ishlang, davomat va sertifikatlaringizni yagona volontyor portfoliosida jamlang.
+<section class="hero-box" style="background:linear-gradient(135deg,#0F4B36,#176B4D);color:#fff;border-radius:16px;padding:34px 30px;margin-bottom:22px;">
+  <h1 style="margin:0 0 10px;font-size:30px;line-height:1.25;">Xalqaro va mahalliy tadbirlar uchun volontyorlar platformasi</h1>
+  <p style="margin:0 0 22px;max-width:650px;opacity:0.93;font-size:15px;">
+    Tadbirlarda qatnashing, bo‘limlarda ishlang, davomat va sertifikatlaringizni yagona volontyor portfoliosida jamlang. Tashkilotchilar esa jamoani bo‘limlar bo‘yicha boshqarib, hisobotlarni bir bosishda yuklab oladi.
   </p>
   <div style="display:flex;gap:10px;flex-wrap:wrap;">
+    <a class="btn" style="background:#fff;color:#0F4B36;" href="/events">Tadbirlarni ko‘rish ({{ stats.events }})</a>
+    <a class="btn btn-outline" style="border-color:#fff;color:#fff;background:transparent;" href="/volunteers">Volontyorlar ({{ stats.volunteers }})</a>
     {% if not user %}
-      <a class="btn" style="background:#fff;color:#0F4B36;" href="/register">Volontyor sifatida qo‘shilish</a>
-      <a class="btn btn-outline" style="border-color:#fff;color:#fff;background:transparent;" href="/organizer/register">Tadbir tashkilotchisi bo‘lish</a>
+      <a class="btn btn-accent" href="/register">Volontyor bo‘lish</a>
     {% endif %}
   </div>
 </section>
 
-<section class="card" style="margin-bottom:20px;">
-  <form method="get" action="/" style="display:grid;grid-template-columns:2fr 1fr 1fr auto;gap:12px;align-items:end;">
-    <div>
-      <label>Qidiruv</label>
-      <input type="text" name="q" value="{{ q }}" style="margin:4px 0 0;">
-    </div>
-    <div>
-      <label>Shahar</label>
-      <input type="text" name="city" value="{{ city }}" style="margin:4px 0 0;">
-    </div>
-    <div>
-      <label>Yo‘nalish</label>
-      <input type="text" name="category" value="{{ category }}" style="margin:4px 0 0;">
-    </div>
-    <button class="btn" type="submit">Izlash</button>
-  </form>
-</section>
-
-<h2 style="color:var(--green-dark);margin-top:0;">Tasdiqlangan ochiq tadbirlar</h2>
-<div class="grid" style="margin-bottom:28px;">
-  {% for ev in events %}
-  <article class="card">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-      <span class="badge">{{ ev.category }}</span>
-      <span class="meta">{{ ev.start_date }} — {{ ev.end_date }}</span>
-    </div>
-    <h3 style="margin:4px 0 6px;">{{ ev.title }}</h3>
-    <p class="meta" style="margin:2px 0;">🏢 {{ ev.company_name or ev.organizer_name }}</p>
-    <p class="meta" style="margin:2px 0 10px;">📍 {{ ev.city }}, {{ ev.address }}</p>
-    <p style="font-size:14px;">{{ ev.description[:130] }}{% if ev.description|length > 130 %}...{% endif %}</p>
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;">
-      <span class="meta">{{ ev.dept_count }} bo‘lim · {{ ev.member_count }} volontyor</span>
-      <a class="btn btn-sm" href="/events/{{ ev.id }}">Tadbir portaliga kirish</a>
-    </div>
-  </article>
-  {% else %}
-  <div class="card"><p class="meta">Hozircha tasdiqlangan ochiq tadbirlar yo‘q. Tashkilotchilar tadbir qo‘shib administrator tasdig‘idan o‘tgach shu yerda ko‘rinadi.</p></div>
-  {% endfor %}
-</div>
-
-{% if volunteers %}
-<h2 style="color:var(--green-dark);">Faol volontyorlar (Ommaviy profillar)</h2>
-<div class="grid">
-  {% for v in volunteers %}
+<section class="grid-3" style="margin-bottom:22px;">
   <div class="card">
-    <h3 style="margin:0 0 4px;">{{ v.full_name }}</h3>
-    <p class="meta" style="margin:0 0 8px;">📍 {{ v.district }} · 🌐 {{ v.languages }}</p>
-    <p style="font-size:13px;margin:0 0 10px;">{{ v.skills or "Ko'nikmalar ko'rsatilmagan" }}</p>
-    <div style="display:flex;justify-content:space-between;align-items:center;">
-      <span class="badge">{{ v.cert_count }} sertifikat · {{ v.total_hours }} soat</span>
-      <a href="/volunteers/{{ v.id }}" style="font-size:13px;font-weight:600;">Portfolio →</a>
-    </div>
+    <span class="badge">Volontyorlar uchun</span>
+    <h3 style="margin:10px 0 6px;color:var(--green-dark);">Shaxsiy portfolio va sertifikatlar</h3>
+    <p class="meta" style="margin:0 0 12px;">Telegram orqali 2 qadamda akkaunt oching, taklif havolasi bilan tadbirga qo‘shiling, QR yoki jadval orqali soatlaringizni to‘plang va PDF sertifikat oling.</p>
+    <a href="/volunteers" style="font-size:13px;font-weight:600;">Volontyorlar sahifasi →</a>
   </div>
-  {% endfor %}
-</div>
-{% endif %}
+
+  <div class="card">
+    <span class="badge">Tashkilotchilar uchun</span>
+    <h3 style="margin:10px 0 6px;color:var(--green-dark);">Alohida tadbir portali</h3>
+    <p class="meta" style="margin:0 0 12px;">Korxona hujjatini yuklab tasdiqdan o‘ting, tadbirni ochiq yoki yopiq qiling, bo‘limlar va ish boshqaruvchilarni tayinlang, Telegram xabar yuboring.</p>
+    <a href="/organizer/register" style="font-size:13px;font-weight:600;">Tashkilotchi bo‘lish →</a>
+  </div>
+
+  <div class="card">
+    <span class="badge">Jadvallar va Telegram bot</span>
+    <h3 style="margin:10px 0 6px;color:var(--green-dark);">Davomat va eksport</h3>
+    <p class="meta" style="margin:0 0 12px;">Har bir bo‘lim kesimida davomat va a’zolar jadvalini Excel, CSV, JSON va PDF formatlarda yuklab oling, eslatmalarni Telegram botda kuzating.</p>
+    <a href="/events" style="font-size:13px;font-weight:600;">Ochiq tadbirlar →</a>
+  </div>
+</section>
 {% endblock %}
