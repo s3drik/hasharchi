@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import os
 from pathlib import Path
+import threading
 from typing import Any
 from urllib.parse import quote
 
+import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
@@ -58,15 +61,36 @@ TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
 
+def _start_render_keepalive() -> threading.Event | None:
+    """Render.com muhitida har 10 daqiqada /health ga so'rov yuborib serverni uyg'oq ushlab turadi."""
+    ext_url = (os.getenv("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
+    if not ext_url or os.getenv("PYTEST_CURRENT_TEST"):
+        return None
+    stop_ev = threading.Event()
+
+    def _loop() -> None:
+        while not stop_ev.wait(600):
+            try:
+                httpx.get(f"{ext_url}/health", timeout=10.0)
+            except Exception:
+                pass
+
+    threading.Thread(target=_loop, daemon=True, name="render-keepalive").start()
+    return stop_ev
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
     stop_ev = start_polling_in_background()
+    keepalive_ev = _start_render_keepalive()
     try:
         yield
     finally:
         if stop_ev is not None:
             stop_ev.set()
+        if keepalive_ev is not None:
+            keepalive_ev.set()
 
 
 app = FastAPI(title="Hasharchi", version="2.0.0", lifespan=lifespan)
