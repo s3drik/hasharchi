@@ -234,15 +234,16 @@ async def register_organizer_action(
     company_name: str = Form(...),
     phone: str = Form(...),
     password: str = Form(...),
-    doc_file: UploadFile = File(...),
+    doc_file: UploadFile | None = File(None),
 ):
-    raw = await doc_file.read()
+    raw = await doc_file.read() if (doc_file and doc_file.filename) else b""
+    fname = doc_file.filename if (doc_file and doc_file.filename and raw) else ""
     with db_session() as conn:
         try:
-            res = register_organizer(conn, full_name, company_name, phone, password, doc_file.filename or "hujjat.pdf", raw)
+            res = register_organizer(conn, full_name, company_name, phone, password, fname, raw)
             return _redirect(
                 f"/verify-otp?phone={quote(res['phone'])}",
-                msg="Ariza qabul qilindi. Telegram botdan kodni tasdiqlang; so'ngra administrator hujjatingizni ko'rib chiqadi.",
+                msg="Ariza qabul qilindi. Telegram botdan kodni tasdiqlang; so'ngra administrator arizangizni ko'rib chiqadi.",
             )
         except (BusinessError, ValueError) as exc:
             return _redirect("/organizer/register", err=str(exc))

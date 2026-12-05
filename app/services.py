@@ -90,29 +90,32 @@ def register_organizer(
     company_name: str,
     raw_phone: str,
     password: str,
-    doc_filename: str,
-    doc_bytes: bytes,
+    doc_filename: str = "",
+    doc_bytes: bytes = b"",
 ) -> dict[str, Any]:
-    """Tadbir tashkilotchisi ro'yxatdan o'tadi: korxona nomi + tasdiqlovchi hujjat + OTP."""
+    """Tadbir tashkilotchisi ro'yxatdan o'tadi: korxona nomi + ixtiyoriy hujjat + OTP."""
     name = (full_name or "").strip()
     company = (company_name or "").strip()
     if len(name) < 2:
         raise BusinessError("Mas'ul shaxs ism-familiyasi majburiy.")
     if len(company) < 2:
         raise BusinessError("Korxona yoki tashkilot nomi majburiy.")
-    if not doc_filename or not doc_bytes:
-        raise BusinessError("Tashkilotni tasdiqlovchi hujjat faylini yuklash majburiy.")
-    if len(doc_bytes) > 8 * 1024 * 1024:
+    if doc_bytes and len(doc_bytes) > 8 * 1024 * 1024:
         raise BusinessError("Hujjat hajmi 8 MB dan oshmasligi kerak.")
 
     phone = normalize_phone(raw_phone)
     if conn.execute("SELECT id FROM users WHERE phone = ?", (phone,)).fetchone():
         raise BusinessError("Bu telefon raqami allaqachon ro'yxatdan o'tgan.")
 
-    settings.upload_dir.mkdir(parents=True, exist_ok=True)
-    safe_name = f"org_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}_{Path(doc_filename).name}"
-    doc_path = settings.upload_dir / safe_name
-    doc_path.write_bytes(doc_bytes)
+    doc_path_str = ""
+    doc_name = ""
+    if doc_filename and doc_bytes:
+        settings.upload_dir.mkdir(parents=True, exist_ok=True)
+        safe_name = f"org_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}_{Path(doc_filename).name}"
+        doc_path = settings.upload_dir / safe_name
+        doc_path.write_bytes(doc_bytes)
+        doc_path_str = str(doc_path)
+        doc_name = Path(doc_filename).name
 
     pw_hash = hash_password(password)
     cur = conn.execute(
@@ -124,7 +127,7 @@ def register_organizer(
         )
         VALUES (?, ?, ?, 'organizer', ?, ?, ?, 0, 0, 'pending', ?)
         """,
-        (name, phone, pw_hash, company, str(doc_path), Path(doc_filename).name, utc_now_iso()),
+        (name, phone, pw_hash, company, doc_path_str, doc_name, utc_now_iso()),
     )
     user_id = cur.lastrowid
     otp = issue_otp(conn, phone, user_id=user_id, purpose="verify")

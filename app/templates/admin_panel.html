@@ -105,7 +105,13 @@
           <td><strong>{{ o.company_name }}</strong></td>
           <td>{{ o.full_name }}</td>
           <td>{{ o.phone }}</td>
-          <td><a class="btn btn-sm" href="/admin/organizers/{{ o.id }}/doc">Hujjatni yuklash ({{ o.verification_doc_name }})</a></td>
+          <td>
+            {% if o.verification_doc_name %}
+              <a class="btn btn-sm" href="/admin/organizers/{{ o.id }}/doc">Hujjatni yuklash ({{ o.verification_doc_name }})</a>
+            {% else %}
+              <span style="color:#64748B;">Yuklanmagan</span>
+            {% endif %}
+          </td>
           <td>
             <form method="post" action="/admin/organizers/{{ o.id }}/review" style="display:flex;gap:6px;margin:0;">
               <button class="btn btn-green btn-sm" type="submit" name="decision" value="approved">Tasdiqlash</button>
@@ -130,7 +136,13 @@
           <td><strong>{{ o.company_name }}</strong></td>
           <td>{{ o.full_name }}</td>
           <td>{{ o.phone }}</td>
-          <td><a class="btn btn-sm" href="/admin/organizers/{{ o.id }}/doc">{{ o.verification_doc_name }}</a></td>
+          <td>
+            {% if o.verification_doc_name %}
+              <a class="btn btn-sm" href="/admin/organizers/{{ o.id }}/doc">{{ o.verification_doc_name }}</a>
+            {% else %}
+              <span style="color:#64748B;">Yuklanmagan</span>
+            {% endif %}
+          </td>
           <td>
             {% if o.organizer_status == 'approved' %}
               <span class="pill">✓ Tasdiqlangan</span>
