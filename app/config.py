@@ -33,6 +33,7 @@ class Settings:
     """Ilova sozlamalari konteyneri."""
 
     db_path: Path = Path(os.getenv("HASHARCHI_DB", str(BASE_DIR / "hasharchi.db")))
+    database_url: str = os.getenv("DATABASE_URL", "")
     upload_dir: Path = Path(os.getenv("HASHARCHI_UPLOADS", str(BASE_DIR / "uploads")))
     secret_key: str = os.getenv("HASHARCHI_SECRET", "hasharchi-prod-secret-change-me-2026")
     admin_name: str = os.getenv("ADMIN_NAME", "Bosh Administrator")

@@ -1,18 +1,19 @@
-"""SQLite ma'lumotlar bazasi sxemasi va .env dan bosh administratorni yaratish."""
+"""Ma'lumotlar bazasi qatlami: SQLite (lokal/test) va PostgreSQL (Render production) adapteri."""
 
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
 
 from app.config import settings
 from app.security import hash_password, normalize_phone, utc_now_iso
 
 
-SCHEMA_SQL = """
+SQLITE_SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS users (
@@ -177,9 +178,109 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 );
 """
 
+PG_SCHEMA_STATEMENTS = [
+    stmt.strip()
+    for stmt in SQLITE_SCHEMA_SQL.replace("PRAGMA foreign_keys = ON;", "")
+    .replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY")
+    .replace(" REAL ", " DOUBLE PRECISION ")
+    .split(";")
+    if stmt.strip()
+]
 
-def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
-    """SQLite ulanishini Row factory bilan ochadi."""
+
+class CompatRow(dict):
+    """Ham ustun nomi (row['col']), ham indeks (row[0]) orqali ishlovchi satr klassi."""
+
+    def __init__(self, pairs: list[tuple[str, Any]]) -> None:
+        super().__init__(pairs)
+        self._values = [v for _, v in pairs]
+
+    def __getitem__(self, key: Any) -> Any:
+        if isinstance(key, int):
+            return self._values[key]
+        return super().__getitem__(key)
+
+
+def _compat_row_factory(cursor: Any):
+    cols = [d.name for d in (cursor.description or [])]
+
+    def make_row(values: tuple[Any, ...]) -> CompatRow:
+        return CompatRow(list(zip(cols, values)))
+
+    return make_row
+
+
+class PgCursorWrapper:
+    """SQLite cursor interfeysiga mos PostgreSQL cursor qobig'i."""
+
+    def __init__(self, cur: Any, lastrowid: int | None = None) -> None:
+        self._cur = cur
+        self.lastrowid = lastrowid
+
+    def fetchone(self) -> Any:
+        return self._cur.fetchone()
+
+    def fetchall(self) -> list[Any]:
+        return self._cur.fetchall()
+
+
+class PgConnectionAdapter:
+    """Adapter patterni: SQLite uslubidagi SQL so'rovlarni PostgreSQL (psycopg) ga moslaydi."""
+
+    _INSERT_OR_IGNORE_RE = re.compile(r"^\s*INSERT\s+OR\s+IGNORE\s+INTO\b", re.IGNORECASE)
+    _INSERT_RE = re.compile(r"^\s*INSERT\s+INTO\b", re.IGNORECASE)
+
+    def __init__(self, pg_conn: Any) -> None:
+        self._conn = pg_conn
+
+    def execute(self, sql: str, params: Any = ()) -> PgCursorWrapper:
+        text = sql.strip()
+        is_ignore = bool(self._INSERT_OR_IGNORE_RE.match(text))
+        if is_ignore:
+            text = self._INSERT_OR_IGNORE_RE.sub("INSERT INTO", text, count=1)
+        pg_sql = text.replace("?", "%s")
+
+        wants_id = bool(self._INSERT_RE.match(pg_sql)) and "RETURNING" not in pg_sql.upper()
+        if is_ignore and "ON CONFLICT" not in pg_sql.upper():
+            pg_sql = f"{pg_sql} ON CONFLICT DO NOTHING"
+        if wants_id:
+            pg_sql = f"{pg_sql} RETURNING id"
+
+        cur = self._conn.cursor(row_factory=_compat_row_factory)
+        cur.execute(pg_sql, params or ())
+        last_id = None
+        if wants_id:
+            row = cur.fetchone()
+            if row is not None:
+                last_id = row[0]
+        return PgCursorWrapper(cur, lastrowid=last_id)
+
+    def commit(self) -> None:
+        self._conn.commit()
+
+    def rollback(self) -> None:
+        self._conn.rollback()
+
+    def close(self) -> None:
+        self._conn.close()
+
+
+def _use_postgres(db_path: Path | None) -> bool:
+    return db_path is None and bool(settings.database_url)
+
+
+def get_connection(db_path: Path | None = None) -> Any:
+    """DATABASE_URL bo'lsa PostgreSQL, aks holda SQLite ulanishini ochadi."""
+    if _use_postgres(db_path):
+        import psycopg
+
+        raw = psycopg.connect(settings.database_url)
+        with raw.cursor() as cur:
+            cur.execute("CREATE SCHEMA IF NOT EXISTS hasharchi")
+            cur.execute("SET search_path TO hasharchi")
+        raw.commit()
+        return PgConnectionAdapter(raw)
+
     target = db_path or settings.db_path
     conn = sqlite3.connect(str(target), check_same_thread=False)
     conn.row_factory = sqlite3.Row
@@ -188,7 +289,7 @@ def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
 
 
 @contextmanager
-def db_session(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
+def db_session(db_path: Path | None = None) -> Iterator[Any]:
     """Tranzaksiya boshqaruvchi kontekst menejeri."""
     conn = get_connection(db_path)
     try:
@@ -205,22 +306,27 @@ def init_db(db_path: Path | None = None) -> None:
     """Ma'lumotlar bazasi sxemasini yaratadi va .env dagi bosh adminni ta'minlaydi."""
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
     with db_session(db_path) as conn:
-        conn.executescript(SCHEMA_SQL)
-        ev_cols = {row["name"] for row in conn.execute("PRAGMA table_info(events)").fetchall()}
-        if "is_public" not in ev_cols:
-            conn.execute("ALTER TABLE events ADD COLUMN is_public INTEGER NOT NULL DEFAULT 1")
-        if "welcome_message" not in ev_cols:
-            conn.execute("ALTER TABLE events ADD COLUMN welcome_message TEXT NOT NULL DEFAULT ''")
-        u_cols = {row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
-        if "telegram_username" not in u_cols:
-            conn.execute("ALTER TABLE users ADD COLUMN telegram_username TEXT NOT NULL DEFAULT ''")
+        if isinstance(conn, PgConnectionAdapter):
+            for stmt in PG_SCHEMA_STATEMENTS:
+                conn.execute(stmt)
+        else:
+            conn.executescript(SQLITE_SCHEMA_SQL)
+            ev_cols = {row["name"] for row in conn.execute("PRAGMA table_info(events)").fetchall()}
+            if "is_public" not in ev_cols:
+                conn.execute("ALTER TABLE events ADD COLUMN is_public INTEGER NOT NULL DEFAULT 1")
+            if "welcome_message" not in ev_cols:
+                conn.execute("ALTER TABLE events ADD COLUMN welcome_message TEXT NOT NULL DEFAULT ''")
+            u_cols = {row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+            if "telegram_username" not in u_cols:
+                conn.execute("ALTER TABLE users ADD COLUMN telegram_username TEXT NOT NULL DEFAULT ''")
         _ensure_root_admin(conn)
         if os.getenv("AUTO_SEED", "0") == "1":
             from app.seed import seed_sample_data
+
             seed_sample_data(conn)
 
 
-def _ensure_root_admin(conn: sqlite3.Connection) -> None:
+def _ensure_root_admin(conn: Any) -> None:
     """Faqat .env da ko'rsatilgan birinchi bosh administratorni yaratadi."""
     admin_phone = normalize_phone(settings.admin_phone)
     existing = conn.execute("SELECT id FROM users WHERE phone = ?", (admin_phone,)).fetchone()
