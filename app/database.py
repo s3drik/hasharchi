@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -214,6 +215,9 @@ def init_db(db_path: Path | None = None) -> None:
         if "telegram_username" not in u_cols:
             conn.execute("ALTER TABLE users ADD COLUMN telegram_username TEXT NOT NULL DEFAULT ''")
         _ensure_root_admin(conn)
+        if os.getenv("AUTO_SEED", "0") == "1":
+            from app.seed import seed_sample_data
+            seed_sample_data(conn)
 
 
 def _ensure_root_admin(conn: sqlite3.Connection) -> None:

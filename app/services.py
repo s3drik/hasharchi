@@ -53,6 +53,28 @@ class PermissionDeniedError(PermissionError):
     """Huquq yetarli bo'lmaganda ko'tariladigan xato."""
 
 
+def _notify_admins(conn: sqlite3.Connection, actor_id: int | None, event_name: str, message: str, audit_details: str) -> None:
+    """Barcha faol administratorlarga Telegram orqali xabar navbatga qo'yadi."""
+    admins = conn.execute("SELECT id, phone, telegram_chat_id FROM users WHERE role = 'admin' AND is_blocked = 0").fetchall()
+    if not admins:
+        event_bus.notify(event_name, {"actor_id": actor_id, "audit_details": audit_details}, conn)
+        return
+    for adm in admins:
+        event_bus.notify(
+            event_name,
+            {
+                "actor_id": actor_id,
+                "user_id": adm["id"],
+                "phone": adm["phone"],
+                "telegram_chat_id": adm["telegram_chat_id"],
+                "message": message,
+                "audit_details": audit_details,
+            },
+            conn,
+        )
+    dispatch_outbox(conn)
+
+
 # =============================================================================
 # 1. AUTH, 2-QADAMLI RO'YXATDAN O'TISH VA TELEGRAM OTP
 # =============================================================================
@@ -131,10 +153,12 @@ def register_organizer(
     )
     user_id = cur.lastrowid
     otp = issue_otp(conn, phone, user_id=user_id, purpose="verify")
-    event_bus.notify(
-        "organizer_registered",
-        {"actor_id": user_id, "audit_details": f"Tashkilotchi so'rovi: {company} ({phone})"},
+    _notify_admins(
         conn,
+        user_id,
+        "organizer_registered",
+        f"🆕 Yangi tashkilotchi so'rovi!\nKorxona: {company}\nMas'ul: {name} ({phone})\nTasdiqlash uchun Admin panelga kiring.",
+        f"Tashkilotchi so'rovi: {company} ({phone})",
     )
     return {"user_id": user_id, "phone": phone, "otp_code": otp}
 
@@ -411,16 +435,20 @@ def create_event(
         qr_tok = sign_event_qr_token(event_id)
         conn.execute("UPDATE events SET qr_secret_token = ? WHERE id = ?", (qr_tok, event_id))
 
-    # Boshlang'ich asosiy bo'lim (Registration)
-    conn.execute(
-        "INSERT INTO departments (event_id, name, location, capacity, description) VALUES (?, 'Registration', 'Asosiy kirish', 15, 'Ishtirokchilarni kutib olish va ro''yxatga olish')",
-        (event_id,),
-    )
-    event_bus.notify(
-        "event_created",
-        {"actor_id": actor["id"], "audit_details": f"Tadbir #{event_id} ({approval}): {title}"},
-        conn,
-    )
+    if approval == "pending":
+        _notify_admins(
+            conn,
+            actor["id"],
+            "event_created",
+            f"🆕 Tasdiqlash uchun yangi tadbir!\nNomi: {title.strip()}\nTashkilot: {actor.get('company_name') or actor['full_name']}\nSana: {start_date.strip()} — {end_dt}",
+            f"Tadbir #{event_id} ({approval}): {title}",
+        )
+    else:
+        event_bus.notify(
+            "event_created",
+            {"actor_id": actor["id"], "audit_details": f"Tadbir #{event_id} ({approval}): {title}"},
+            conn,
+        )
     return {"id": event_id, "invite_code": invite_code, "approval_status": approval}
 
 
@@ -460,6 +488,40 @@ def toggle_event_visibility(conn: sqlite3.Connection, event_id: int, actor: dict
     if not is_event_founder_or_admin(conn, event_id, actor):
         raise PermissionDeniedError("Faqat tadbir asoschisi ko'rinish holatini o'zgartira oladi.")
     conn.execute("UPDATE events SET is_public = ? WHERE id = ?", (1 if is_public else 0, event_id))
+
+
+def set_event_status(conn: sqlite3.Connection, event_id: int, actor: dict[str, Any], new_status: str) -> None:
+    """Tadbir asoschisi tadbirni yakunlaydi ('completed') yoki qayta faollashtiradi ('active')."""
+    if not is_event_founder_or_admin(conn, event_id, actor):
+        raise PermissionDeniedError("Faqat tadbir asoschisi tadbir holatini o'zgartira oladi.")
+    if new_status not in ("active", "completed"):
+        raise BusinessError("Holat faqat 'active' yoki 'completed' bo'lishi mumkin.")
+    ev = conn.execute("SELECT title FROM events WHERE id = ?", (event_id,)).fetchone()
+    if not ev:
+        raise BusinessError("Tadbir topilmadi.")
+    if new_status == "completed":
+        conn.execute("UPDATE events SET status = 'completed', qr_enabled = 0, qr_secret_token = '' WHERE id = ?", (event_id,))
+        members = conn.execute(
+            "SELECT u.id, u.phone, u.telegram_chat_id FROM enrollments en JOIN users u ON u.id = en.user_id WHERE en.event_id = ?",
+            (event_id,),
+        ).fetchall()
+        for m in members:
+            event_bus.notify(
+                "event_completed",
+                {
+                    "actor_id": actor["id"],
+                    "user_id": m["id"],
+                    "phone": m["phone"],
+                    "telegram_chat_id": m["telegram_chat_id"],
+                    "message": f"🎉 '{ev['title']}' tadbiri muvaffaqiyatli yakunlandi! Ishtirokingiz uchun rahmat. Sertifikat va baholarni portalda tekshirishingiz mumkin.",
+                    "audit_details": f"Tadbir #{event_id} yakunlandi",
+                },
+                conn,
+            )
+        dispatch_outbox(conn)
+    else:
+        conn.execute("UPDATE events SET status = 'active' WHERE id = ?", (event_id,))
+        event_bus.notify("event_reopened", {"actor_id": actor["id"], "audit_details": f"Tadbir #{event_id} qayta faollashtirildi"}, conn)
 
 
 def update_event_welcome_message(conn: sqlite3.Connection, event_id: int, actor: dict[str, Any], welcome_message: str) -> None:
@@ -595,7 +657,7 @@ def create_department(
     capacity: int = 10,
     description: str = "",
 ) -> int:
-    """Tadbir ichida bo'lim (masalan: Registration, Oshxona, Logistika) yaratadi."""
+    """Tadbir ichida bo'lim yaratadi."""
     if not is_event_founder_or_admin(conn, event_id, actor):
         raise PermissionDeniedError("Faqat tadbir asoschisi bo'lim yarata oladi.")
     if not name.strip():
@@ -605,6 +667,37 @@ def create_department(
         (event_id, name.strip(), location.strip(), max(1, capacity), description.strip()),
     )
     return cur.lastrowid
+
+
+def update_department(
+    conn: sqlite3.Connection,
+    event_id: int,
+    department_id: int,
+    actor: dict[str, Any],
+    name: str,
+    location: str = "",
+    capacity: int = 10,
+    description: str = "",
+) -> None:
+    """Mavjud bo'lim nomi, joylashuvi, sig'imi va tavsifini tahrirlaydi."""
+    if not is_event_founder_or_admin(conn, event_id, actor):
+        raise PermissionDeniedError("Faqat tadbir asoschisi bo'limni tahrirlay oladi.")
+    if not name.strip():
+        raise BusinessError("Bo'lim nomi bo'sh bo'lmasligi kerak.")
+    row = conn.execute("SELECT id FROM departments WHERE id = ? AND event_id = ?", (department_id, event_id)).fetchone()
+    if not row:
+        raise BusinessError("Bo'lim topilmadi.")
+    conn.execute(
+        "UPDATE departments SET name = ?, location = ?, capacity = ?, description = ? WHERE id = ?",
+        (name.strip(), location.strip(), max(1, capacity), description.strip(), department_id),
+    )
+
+
+def delete_department(conn: sqlite3.Connection, event_id: int, department_id: int, actor: dict[str, Any]) -> None:
+    """Bo'limni o'chiradi (a'zolarning department_id si avtomatik NULL bo'ladi)."""
+    if not is_event_founder_or_admin(conn, event_id, actor):
+        raise PermissionDeniedError("Faqat tadbir asoschisi bo'limni o'chira oladi.")
+    conn.execute("DELETE FROM departments WHERE id = ? AND event_id = ?", (department_id, event_id))
 
 
 def assign_member_to_department(

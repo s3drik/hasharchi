@@ -27,6 +27,7 @@ from app.services import (
     create_department,
     create_event,
     create_sub_admin,
+    delete_department,
     export_event_table,
     generate_qr_png_bytes,
     get_volunteer_public_profile,
@@ -42,9 +43,11 @@ from app.services import (
     register_organizer,
     register_volunteer,
     send_event_message,
+    set_event_status,
     toggle_event_plan,
     toggle_event_qr,
     toggle_event_visibility,
+    update_department,
     update_event_welcome_message,
     verify_otp,
     volunteer_qr_checkin,
@@ -482,86 +485,106 @@ def event_workspace_page(request: Request, event_id: int, tab: str = "overview",
         if not ev["is_public"] and not founder and not my_enrollment:
             raise HTTPException(status_code=403, detail="Bu tadbir yopiq — faqat maxsus taklif havolasi orqali kirish mumkin")
 
-        departments = [
-            dict(d)
-            for d in conn.execute(
-                """
-                SELECT d.*, u.full_name AS lead_name, u.phone AS lead_phone, u.telegram_username AS lead_tg,
-                       (SELECT COUNT(*) FROM enrollments e WHERE e.department_id = d.id) AS member_count
-                FROM departments d LEFT JOIN users u ON u.id = d.lead_user_id
-                WHERE d.event_id = ? ORDER BY d.id
-                """,
-                (event_id,),
-            ).fetchall()
-        ]
+        has_access = bool(founder or manager or my_enrollment)
+        if not has_access:
+            tab = "overview"
+        elif tab == "tables" and not manager:
+            tab = "overview"
 
-        members_sql = """
-            SELECT en.*, u.full_name, u.phone, u.district, d.name AS dept_name, d.lead_user_id,
-                   ar.check_in_at, ar.check_out_at, ar.worked_hours, ar.method,
-                   c.id AS cert_id, c.cert_code, c.rating, c.review_text
-            FROM enrollments en
-            JOIN users u ON u.id = en.user_id
-            LEFT JOIN departments d ON d.id = en.department_id
-            LEFT JOIN attendance_records ar ON ar.event_id = en.event_id AND ar.user_id = en.user_id AND ar.work_date = ?
-            LEFT JOIN certificates c ON c.event_id = en.event_id AND c.user_id = en.user_id
-            WHERE en.event_id = ?
-        """
-        m_params: list[Any] = [selected_date, event_id]
-        if dept_filter:
-            members_sql += " AND en.department_id = ?"
-            m_params.append(dept_filter)
-        members_sql += " ORDER BY dept_name ASC, u.full_name ASC"
-        members = [dict(m) for m in conn.execute(members_sql, m_params).fetchall()]
+        dept_count = conn.execute("SELECT COUNT(*) FROM departments WHERE event_id = ?", (event_id,)).fetchone()[0]
+        member_count = conn.execute("SELECT COUNT(*) FROM enrollments WHERE event_id = ?", (event_id,)).fetchone()[0]
 
-        plans = [
-            dict(p)
-            for p in conn.execute("SELECT * FROM event_plans WHERE event_id = ? ORDER BY is_done ASC, due_date ASC", (event_id,)).fetchall()
-        ]
-        docs = [
-            dict(doc)
-            for doc in conn.execute(
-                "SELECT d.*, u.full_name AS uploader_name FROM documents d JOIN users u ON u.id = d.uploaded_by WHERE d.event_id = ? ORDER BY d.id DESC",
-                (event_id,),
-            ).fetchall()
-        ]
+        departments = []
+        members = []
+        plans = []
+        docs = []
         my_cert = None
-        if user:
-            c_row = conn.execute("SELECT * FROM certificates WHERE event_id = ? AND user_id = ?", (event_id, user["id"])).fetchone()
-            my_cert = dict(c_row) if c_row else None
+        lead_dept_ids: set[int] = set()
+        messages = []
 
-        lead_dept_ids = {d["id"] for d in departments if user and d["lead_user_id"] == user["id"]}
-
-        if founder:
-            messages = [
-                dict(m)
-                for m in conn.execute(
+        if has_access:
+            departments = [
+                dict(d)
+                for d in conn.execute(
                     """
-                    SELECT m.*, u.full_name AS sender_name, COALESCE(d.name, 'Barcha bo''limlar') AS dept_name
-                    FROM event_messages m
-                    JOIN users u ON u.id = m.sender_id
-                    LEFT JOIN departments d ON d.id = m.department_id
-                    WHERE m.event_id = ? ORDER BY m.id DESC
+                    SELECT d.*, u.full_name AS lead_name, u.phone AS lead_phone, u.telegram_username AS lead_tg,
+                           (SELECT COUNT(*) FROM enrollments e WHERE e.department_id = d.id) AS member_count
+                    FROM departments d LEFT JOIN users u ON u.id = d.lead_user_id
+                    WHERE d.event_id = ? ORDER BY d.id
                     """,
                     (event_id,),
                 ).fetchall()
             ]
-        elif my_enrollment:
-            messages = [
-                dict(m)
-                for m in conn.execute(
-                    """
-                    SELECT m.*, u.full_name AS sender_name, COALESCE(d.name, 'Barcha bo''limlar') AS dept_name
-                    FROM event_messages m
-                    JOIN users u ON u.id = m.sender_id
-                    LEFT JOIN departments d ON d.id = m.department_id
-                    WHERE m.event_id = ? AND (m.department_id IS NULL OR m.department_id = ?)
-                    ORDER BY m.id DESC
-                    """,
-                    (event_id, my_enrollment["department_id"]),
-                ).fetchall()
+            lead_dept_ids = {d["id"] for d in departments if user and d["lead_user_id"] == user["id"]}
+
+            members_sql = """
+                SELECT en.*, u.full_name, u.phone, u.district, d.name AS dept_name, d.lead_user_id,
+                       ar.check_in_at, ar.check_out_at, ar.worked_hours, ar.method,
+                       c.id AS cert_id, c.cert_code, c.rating, c.review_text
+                FROM enrollments en
+                JOIN users u ON u.id = en.user_id
+                LEFT JOIN departments d ON d.id = en.department_id
+                LEFT JOIN attendance_records ar ON ar.event_id = en.event_id AND ar.user_id = en.user_id AND ar.work_date = ?
+                LEFT JOIN certificates c ON c.event_id = en.event_id AND c.user_id = en.user_id
+                WHERE en.event_id = ?
+            """
+            m_params: list[Any] = [selected_date, event_id]
+            if dept_filter:
+                members_sql += " AND en.department_id = ?"
+                m_params.append(dept_filter)
+            members_sql += " ORDER BY dept_name ASC, u.full_name ASC"
+            all_members = [dict(m) for m in conn.execute(members_sql, m_params).fetchall()]
+            members = (
+                [m for m in all_members if user and m["user_id"] == user["id"]]
+                if (tab == "attendance" and not manager)
+                else all_members
+            )
+
+            plans = [
+                dict(p)
+                for p in conn.execute("SELECT * FROM event_plans WHERE event_id = ? ORDER BY is_done ASC, due_date ASC", (event_id,)).fetchall()
             ]
-        else:
-            messages = []
+            if manager:
+                docs = [
+                    dict(doc)
+                    for doc in conn.execute(
+                        "SELECT d.*, u.full_name AS uploader_name FROM documents d JOIN users u ON u.id = d.uploaded_by WHERE d.event_id = ? ORDER BY d.id DESC",
+                        (event_id,),
+                    ).fetchall()
+                ]
+            if user:
+                c_row = conn.execute("SELECT * FROM certificates WHERE event_id = ? AND user_id = ?", (event_id, user["id"])).fetchone()
+                my_cert = dict(c_row) if c_row else None
+
+            if founder:
+                messages = [
+                    dict(m)
+                    for m in conn.execute(
+                        """
+                        SELECT m.*, u.full_name AS sender_name, COALESCE(d.name, 'Barcha bo''limlar') AS dept_name
+                        FROM event_messages m
+                        JOIN users u ON u.id = m.sender_id
+                        LEFT JOIN departments d ON d.id = m.department_id
+                        WHERE m.event_id = ? ORDER BY m.id DESC
+                        """,
+                        (event_id,),
+                    ).fetchall()
+                ]
+            elif my_enrollment:
+                messages = [
+                    dict(m)
+                    for m in conn.execute(
+                        """
+                        SELECT m.*, u.full_name AS sender_name, COALESCE(d.name, 'Barcha bo''limlar') AS dept_name
+                        FROM event_messages m
+                        JOIN users u ON u.id = m.sender_id
+                        LEFT JOIN departments d ON d.id = m.department_id
+                        WHERE m.event_id = ? AND (m.department_id IS NULL OR m.department_id = ?)
+                        ORDER BY m.id DESC
+                        """,
+                        (event_id, my_enrollment["department_id"]),
+                    ).fetchall()
+                ]
 
     return templates.TemplateResponse(
         request,
@@ -573,6 +596,9 @@ def event_workspace_page(request: Request, event_id: int, tab: str = "overview",
             tab=tab,
             founder=founder,
             manager=manager,
+            has_access=has_access,
+            dept_count=dept_count,
+            member_count=member_count,
             my_enrollment=my_enrollment,
             departments=departments,
             members=members,
@@ -620,6 +646,40 @@ def event_create_dept(
             return _redirect(f"/events/{event_id}?tab=departments", err=str(exc))
 
 
+@app.post("/events/{event_id}/departments/{dept_id}/update")
+def event_update_dept(
+    request: Request,
+    event_id: int,
+    dept_id: int,
+    name: str = Form(...),
+    location: str = Form(""),
+    capacity: int = Form(10),
+    description: str = Form(""),
+):
+    user = _current_user(request)
+    if not user:
+        return _redirect("/login")
+    with db_session() as conn:
+        try:
+            update_department(conn, event_id, dept_id, user, name, location, capacity, description)
+            return _redirect(f"/events/{event_id}?tab=departments", msg="Bo'lim yangilandi.")
+        except (BusinessError, PermissionDeniedError) as exc:
+            return _redirect(f"/events/{event_id}?tab=departments", err=str(exc))
+
+
+@app.post("/events/{event_id}/departments/{dept_id}/delete")
+def event_delete_dept(request: Request, event_id: int, dept_id: int):
+    user = _current_user(request)
+    if not user:
+        return _redirect("/login")
+    with db_session() as conn:
+        try:
+            delete_department(conn, event_id, dept_id, user)
+            return _redirect(f"/events/{event_id}?tab=departments", msg="Bo'lim o'chirildi.")
+        except PermissionDeniedError as exc:
+            return _redirect(f"/events/{event_id}?tab=departments", err=str(exc))
+
+
 @app.post("/events/{event_id}/members/assign")
 def event_assign_member(
     request: Request,
@@ -664,6 +724,20 @@ def event_toggle_visibility(request: Request, event_id: int, is_public: str = Fo
             label = "ochiq (ommaviy ro'yxatda ko'rinadi)" if is_public == "1" else "yopiq (faqat taklif havolasi orqali)"
             return _redirect(f"/events/{event_id}", msg=f"Tadbir holati: {label}.")
         except PermissionDeniedError as exc:
+            return _redirect(f"/events/{event_id}", err=str(exc))
+
+
+@app.post("/events/{event_id}/status")
+def event_set_status_action(request: Request, event_id: int, new_status: str = Form(...)):
+    user = _current_user(request)
+    if not user:
+        return _redirect("/login")
+    with db_session() as conn:
+        try:
+            set_event_status(conn, event_id, user, new_status)
+            msg = "Tadbir yakunlandi! Endi yangi a'zolar qo'shilmaydi, lekin sertifikat va jadvallar ochiq." if new_status == "completed" else "Tadbir qayta faollashtirildi."
+            return _redirect(f"/events/{event_id}", msg=msg)
+        except (BusinessError, PermissionDeniedError) as exc:
             return _redirect(f"/events/{event_id}", err=str(exc))
 
 

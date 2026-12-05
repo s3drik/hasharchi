@@ -256,7 +256,7 @@ def test_fault_tolerant_outbox_and_telegram_bot(env_db: Path):
 
         out = dispatch_outbox(conn, strategy=TelegramBotStrategy(token="x", transport=broken))
         assert out["queued_or_failed"] >= 1
-        assert "Assalomu alaykum" in handle_telegram_update(conn, {"message": {"chat": {"id": 554433}, "text": "/start"}})["reply"]
+        assert "Buyruqlar" in handle_telegram_update(conn, {"message": {"chat": {"id": 554433}, "text": "/start"}})["reply"]
         assert "soat" in handle_telegram_update(conn, {"message": {"chat": {"id": 554433}, "text": "/hours"}})["reply"]
 
 
@@ -333,3 +333,69 @@ def test_welcome_message_and_department_broadcast_permissions(env_db: Path):
 
         update_event_welcome_message(conn, ev["id"], admin, "Yangilangan xabar")
         assert conn.execute("SELECT welcome_message FROM events WHERE id = ?", (ev["id"],)).fetchone()["welcome_message"] == "Yangilangan xabar"
+
+
+def test_admin_telegram_bot_menu_stats_and_quick_approve(env_db: Path):
+    with db_session(env_db) as conn:
+        # Admin kontaktini ulaydi -> ADMIN_KEYBOARD qaytadi
+        link_res = handle_telegram_update(
+            conn,
+            {"message": {"chat": {"id": 111000}, "contact": {"phone_number": "+998901000001"}}},
+        )
+        assert "Administrator" in link_res["reply"]
+        assert any("Statistika" in btn["text"] for row in link_res["keyboard"]["keyboard"] for btn in row)
+
+        oreg = register_organizer(conn, "Org Test", "Test Org", "+998909998877", "OrgPass1")
+        verify_otp(conn, "+998909998877", oreg["otp_code"])
+
+        stats_res = handle_telegram_update(conn, {"message": {"chat": {"id": 111000}, "text": "📊 Statistika"}})
+        assert "HASHARCHI ADMIN STATISTIKASI" in stats_res["reply"]
+
+        pend_res = handle_telegram_update(conn, {"message": {"chat": {"id": 111000}, "text": "⏳ Kutilayotgan so'rovlar"}})
+        assert f"/approve_org_{oreg['user_id']}" in pend_res["reply"]
+
+        app_res = handle_telegram_update(conn, {"message": {"chat": {"id": 111000}, "text": f"/approve_org_{oreg['user_id']}"}})
+        assert "approved" in app_res["reply"]
+        status = conn.execute("SELECT organizer_status FROM users WHERE id = ?", (oreg["user_id"],)).fetchone()["organizer_status"]
+        assert status == "approved"
+
+
+def test_organizer_and_team_lead_telegram_bot_menus(env_db: Path):
+    with db_session(env_db) as conn:
+        admin = authenticate_user(conn, "+998901000001", "AdminStrong!2026")
+        oreg = register_organizer(conn, "Org Lead", "Forum UZ", "+998908887766", "OrgPass1")
+        org = verify_otp(conn, "+998908887766", oreg["otp_code"])
+        admin_review_organizer(conn, admin, org["id"], "approved")
+        org = dict(conn.execute("SELECT * FROM users WHERE id = ?", (org["id"],)).fetchone())
+
+        ev = create_event(conn, org, "Forum 2026", "Forum", "Toshkent", "Zal", "2026-12-10", "2026-12-11", "D")
+        admin_review_event(conn, admin, ev["id"], "approved")
+
+        # Tashkilotchi botga ulanadi -> ORGANIZER_KEYBOARD
+        org_link = handle_telegram_update(conn, {"message": {"chat": {"id": 222000}, "contact": {"phone_number": "+998908887766"}}})
+        assert any("Mening tadbirlarim" in b["text"] for r in org_link["keyboard"]["keyboard"] for b in r)
+        ev_list = handle_telegram_update(conn, {"message": {"chat": {"id": 222000}, "text": "📋 Mening tadbirlarim"}})
+        assert "Forum 2026" in ev_list["reply"]
+
+        # Team Lead va Volontyor
+        lead = _make_verified_volunteer(conn, "Lead Ali", "+998908880001")
+        vol = _make_verified_volunteer(conn, "Vol Vali", "+998908880002")
+        join_by_invite_code(conn, ev["invite_code"], lead["id"])
+        join_by_invite_code(conn, ev["invite_code"], vol["id"])
+        did = create_department(conn, ev["id"], org, "Oshxona", "B-zal", 10)
+        assign_member_to_department(conn, ev["id"], org, lead["id"], did, "Lead", make_lead=True)
+        assign_member_to_department(conn, ev["id"], org, vol["id"], did, "Volontyor")
+
+        # Tashkilotchi botdan broadcast yuboradi
+        bc = handle_telegram_update(conn, {"message": {"chat": {"id": 222000}, "text": f"/send_{ev['id']} Ertalab 08:00 da!"}})
+        assert "2 nafar" in bc["reply"]
+
+        # Team Lead botga ulanadi -> LEAD_KEYBOARD, bo'limni ko'radi, /in_ belgilaydi, /dept_send_ yuboradi
+        lead_link = handle_telegram_update(conn, {"message": {"chat": {"id": 333000}, "contact": {"phone_number": "+998908880001"}}})
+        assert any("Mening bo'limim" in b["text"] for r in lead_link["keyboard"]["keyboard"] for b in r)
+        my_dept = handle_telegram_update(conn, {"message": {"chat": {"id": 333000}, "text": "📌 Mening bo'limim"}})
+        assert "Oshxona" in my_dept["reply"] and "Vol Vali" in my_dept["reply"]
+        tick_in = handle_telegram_update(conn, {"message": {"chat": {"id": 333000}, "text": f"/in_{ev['id']}_{vol['id']}"}})
+        assert "check_in" in tick_in["reply"]
+        dept_bc = handle_telegram_update(conn, {"message": {"chat": {"id": 333000}, "text": f"/dept_send_{did} Brifing!"}})
+        assert "Oshxona" in dept_bc["reply"]

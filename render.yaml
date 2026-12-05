@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: hasharchi
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.web:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: AUTO_SEED
+        value: "1"
+      - key: ADMIN_NAME
+        value: "Bosh Administrator"
+      - key: ADMIN_PHONE
+        value: "+998907208292"
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_BOT_USERNAME
+        value: "hash_archibot"
+      - key: HASHARCHI_SECRET
+        generateValue: true

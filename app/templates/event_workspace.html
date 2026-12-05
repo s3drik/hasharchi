@@ -5,6 +5,9 @@
   <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;align-items:flex-start;">
     <div>
       <span class="badge">{{ event.category }}</span>
+      {% if event.status == 'completed' %}
+        <span class="badge badge-danger">✓ Yakunlangan</span>
+      {% endif %}
       <span class="badge {% if not event.is_public %}badge-warn{% endif %}">
         {{ 'Ochiq (Public)' if event.is_public else 'Yopiq (Faqat havola orqali)' }}
       </span>
@@ -23,11 +26,19 @@
               {{ 'Yopiq qilish' if event.is_public else 'Ochiq qilish' }}
             </button>
           </form>
+          <form method="post" action="/events/{{ event.id }}/status" style="margin:0;display:inline;">
+            <input type="hidden" name="new_status" value="{{ 'active' if event.status == 'completed' else 'completed' }}">
+            <button class="btn btn-sm {% if event.status != 'completed' %}btn-danger{% endif %}" type="submit">
+              {{ 'Qayta faollashtirish' if event.status == 'completed' else 'Tadbirni yakunlash' }}
+            </button>
+          </form>
         </div>
       {% endif %}
     </div>
     <div>
-      {% if not my_enrollment and user %}
+      {% if event.status == 'completed' and not my_enrollment %}
+        <span class="badge badge-danger">Tadbir yakunlangan</span>
+      {% elif not my_enrollment and user %}
         <form method="post" action="/events/{{ event.id }}/join" style="margin:0;">
           <button class="btn" type="submit">Tadbirga qo‘shilish</button>
         </form>
@@ -39,12 +50,19 @@
     </div>
   </div>
 
+  {% if has_access %}
   <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">
-    {% for tkey, tlabel in [('overview','Umumiy'), ('departments','Bo‘limlar va Rollar'), ('messages','Xabarlar (Telegram)'), ('attendance','Davomat'), ('plans','Planlar'), ('tables','Jadvallar va Import/Eksport'), ('certificates','Sertifikatlar')] %}
-      <a href="/events/{{ event.id }}?tab={{ tkey }}"
-         class="btn btn-sm {% if tab != tkey %}btn-outline{% endif %}">{{ tlabel }}</a>
-    {% endfor %}
+    <a href="/events/{{ event.id }}?tab=overview" class="btn btn-sm {% if tab != 'overview' %}btn-outline{% endif %}">Umumiy</a>
+    <a href="/events/{{ event.id }}?tab=departments" class="btn btn-sm {% if tab != 'departments' %}btn-outline{% endif %}">Bo‘limlar va Rollar</a>
+    <a href="/events/{{ event.id }}?tab=messages" class="btn btn-sm {% if tab != 'messages' %}btn-outline{% endif %}">Xabarlar (Telegram)</a>
+    <a href="/events/{{ event.id }}?tab=attendance" class="btn btn-sm {% if tab != 'attendance' %}btn-outline{% endif %}">Davomat</a>
+    <a href="/events/{{ event.id }}?tab=plans" class="btn btn-sm {% if tab != 'plans' %}btn-outline{% endif %}">Planlar</a>
+    {% if manager %}
+      <a href="/events/{{ event.id }}?tab=tables" class="btn btn-sm {% if tab != 'tables' %}btn-outline{% endif %}">Jadvallar va Import/Eksport</a>
+    {% endif %}
+    <a href="/events/{{ event.id }}?tab=certificates" class="btn btn-sm {% if tab != 'certificates' %}btn-outline{% endif %}">Sertifikatlar</a>
   </div>
+  {% endif %}
 </div>
 
 {% if tab == 'overview' %}
@@ -52,7 +70,7 @@
   <div class="card">
     <h2 style="margin-top:0;">Tadbir haqida</h2>
     <p>{{ event.description or "Tavsif kiritilmagan." }}</p>
-    <p class="meta">Bo‘limlar soni: <strong>{{ departments|length }}</strong> · Biriktirilgan volontyorlar: <strong>{{ members|length }}</strong></p>
+    <p class="meta">Bo‘limlar soni: <strong>{{ dept_count }}</strong> · Biriktirilgan volontyorlar: <strong>{{ member_count }}</strong></p>
     {% if founder %}
     <hr style="border:none;border-top:1px solid var(--border);margin:14px 0;">
     <form method="post" action="/events/{{ event.id }}/welcome-message" style="margin:0;">
@@ -86,7 +104,7 @@
   <div class="card">
     <h2 style="margin-top:0;">Tadbir bo‘limlari</h2>
     <div class="table-wrap"><table>
-      <thead><tr><th>Bo‘lim</th><th>Joylashuv</th><th>Ish boshqaruvchi</th><th>A’zolar / Sig‘im</th></tr></thead>
+      <thead><tr><th>Bo‘lim</th><th>Joylashuv</th><th>Ish boshqaruvchi</th><th>A’zolar / Sig‘im</th>{% if founder %}<th>Tahrirlash</th>{% endif %}</tr></thead>
       <tbody>
         {% for d in departments %}
         <tr>
@@ -106,7 +124,26 @@
             {% endif %}
           </td>
           <td>{{ d.member_count }} / {{ d.capacity }}</td>
+          {% if founder %}
+          <td>
+            <details>
+              <summary class="btn btn-outline btn-sm" style="list-style:none;cursor:pointer;">Tahrirlash</summary>
+              <form method="post" action="/events/{{ event.id }}/departments/{{ d.id }}/update" style="margin-top:8px;min-width:210px;">
+                <input type="text" name="name" value="{{ d.name }}" placeholder="Bo‘lim nomi" required style="margin:0 0 6px;padding:6px;">
+                <input type="text" name="location" value="{{ d.location }}" placeholder="Joylashuv" style="margin:0 0 6px;padding:6px;">
+                <input type="number" name="capacity" value="{{ d.capacity }}" min="1" style="margin:0 0 6px;padding:6px;">
+                <input type="text" name="description" value="{{ d.description }}" placeholder="Vazifasi" style="margin:0 0 6px;padding:6px;">
+                <div style="display:flex;gap:6px;">
+                  <button class="btn btn-sm" type="submit">Saqlash</button>
+                  <button class="btn btn-danger btn-sm" type="submit" formaction="/events/{{ event.id }}/departments/{{ d.id }}/delete">O‘chirish</button>
+                </div>
+              </form>
+            </details>
+          </td>
+          {% endif %}
         </tr>
+        {% else %}
+        <tr><td colspan="{{ 5 if founder else 4 }}" class="meta">Hozircha bo‘lim yaratilmagan. Quyidan yangi bo‘lim qo‘shing.</td></tr>
         {% endfor %}
       </tbody>
     </table></div>
