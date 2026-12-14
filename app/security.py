@@ -28,6 +28,19 @@ def normalize_phone(raw_phone: str) -> str:
     return normalized
 
 
+def validate_password_policy(password: str) -> str:
+    """Parol kuchliligini tekshiradi (oq va qora quti testlari uchun aniq tarmoqlar)."""
+    if not password or len(password) < 8 or len(password) > 32:
+        return "Parol uzunligi 8 dan 32 belgigacha bo'lishi kerak"
+    if any(ch.isspace() for ch in password):
+        return "Parolda bo'sh joy (probel) bo'lmasligi kerak"
+    if not any(ch.isdigit() for ch in password):
+        return "Parolda kamida bitta raqam bo'lishi kerak"
+    if not any(ch.isalpha() for ch in password):
+        return "Parolda kamida bitta harf bo'lishi kerak"
+    return "OK"
+
+
 def hash_password(password: str) -> str:
     """Parolni tasodifiy tuz (salt) va PBKDF2-HMAC-SHA256 yordamida xeshlaydi."""
     if len(password) < 6:
