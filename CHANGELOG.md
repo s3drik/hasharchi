@@ -2,8 +2,10 @@
 
 Barcha muhim o‘zgarishlar ushbu faylda Semantic Versioning (`MAJOR.MINOR.PATCH`) asosida qayd etiladi.
 
-## [Unreleased]
-- `app/security.py` ga `validate_password_policy()` qo‘shildi va 10 ta qora quti + oq quti testlari yozildi.
+## [1.1.0] — 2026-12-14
+### Qo‘shildi
+- `app/security.py` ga `validate_password_policy()` qo‘shildi va 10 ta qora quti + oq quti testlari yozildi (`tests/test_security_whitebox.py`).
+- SCM jarayoni hujjatlashtirildi, `coverage.py` va `radon` metrikalari tizimga qo‘shildi.
 
 ## [1.0.0] — 2026-12-05
 ### Qo‘shildi
