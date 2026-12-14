@@ -3,7 +3,7 @@
 Barcha muhim o‘zgarishlar ushbu faylda Semantic Versioning (`MAJOR.MINOR.PATCH`) asosida qayd etiladi.
 
 ## [Unreleased]
-- Rejalashtirilgan o‘zgarishlar: xavfsizlik testlari va konfiguratsiya hujjatlari.
+- SCM jarayoni hujjatlashtirildi, `coverage.py` va `radon` metrikalari tizimga qo‘shildi.
 
 ## [1.0.0] — 2026-12-05
 ### Qo‘shildi
